@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/daily-report.yml'
+      - 'cloud-report/**'
 
 permissions:
   contents: read
@@ -13,7 +18,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m py_compile cloud-report/sales.py
+      - name: Verify PowerShell and encrypted snapshot
+        shell: pwsh
+        run: |
+          Get-ChildItem cloud-report -Filter '*.ps1' | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            $null = [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw ($errors -join ', ') }
+          }
+          $env:DIMENSION_STATE_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $directory = New-Item -ItemType Directory cloud-report/dimension-history
+          $file = Join-Path $directory.FullName '2026-01-01.json'
+          '{"account":{"Date":"2026-01-01","Cards":[]}}' | Set-Content -LiteralPath $file
+          ./cloud-report/snapshot.ps1 save
+          Remove-Item -LiteralPath $file
+          ./cloud-report/snapshot.ps1 restore
+          $state = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+          if ($state.account.Date -ne '2026-01-01') { throw 'Snapshot round trip failed' }
+
   report:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
