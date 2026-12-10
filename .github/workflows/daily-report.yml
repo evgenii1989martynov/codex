@@ -1,0 +1,70 @@
+name: Daily marketplace report
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-marketplace-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TORGSTAT_TOKEN: ${{ secrets.TORGSTAT_TOKEN }}
+      TORGSTAT_ACCOUNTS: ${{ secrets.TORGSTAT_ACCOUNTS }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
+      WB_MARTYNOV_TOKEN: ${{ secrets.WB_MARTYNOV_TOKEN }}
+      OZON_STARTSEVA_TOKEN: ${{ secrets.OZON_STARTSEVA_TOKEN }}
+      OZON_MARTYNOV_TOKEN: ${{ secrets.OZON_MARTYNOV_TOKEN }}
+      OZON_STARTSEVA_CLIENT_ID: ${{ secrets.OZON_STARTSEVA_CLIENT_ID }}
+      OZON_MARTYNOV_CLIENT_ID: ${{ secrets.OZON_MARTYNOV_CLIENT_ID }}
+      DIMENSION_STATE_KEY: ${{ secrets.DIMENSION_STATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check configuration
+        shell: pwsh
+        run: |
+          $names = @('TORGSTAT_TOKEN','TORGSTAT_ACCOUNTS','TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID',
+            'WB_STARTSEVA_TOKEN','WB_MARTYNOV_TOKEN','OZON_STARTSEVA_TOKEN','OZON_MARTYNOV_TOKEN',
+            'OZON_STARTSEVA_CLIENT_ID','OZON_MARTYNOV_CLIENT_ID','DIMENSION_STATE_KEY')
+          $missing = $names.Where({ ![Environment]::GetEnvironmentVariable($_) })
+          if ($missing) { throw "Missing Actions secrets: $($missing -join ', ')" }
+          [void]($env:TORGSTAT_ACCOUNTS | ConvertFrom-Json)
+          if ([Convert]::FromBase64String($env:DIMENSION_STATE_KEY).Length -ne 32) {
+            throw 'DIMENSION_STATE_KEY must encode 32 random bytes'
+          }
+      - uses: actions/cache/restore@v4
+        with:
+          path: cloud-report/dimension-state.bin
+          key: dimensions-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: dimensions-v1-
+      - name: Restore encrypted dimension snapshot
+        shell: pwsh
+        run: ./cloud-report/snapshot.ps1 restore
+      - name: Send sales reports
+        shell: pwsh
+        run: |
+          python ./cloud-report/sales.py
+          if ($LASTEXITCODE -ne 0) { throw 'Sales report generation failed' }
+          foreach ($index in 1..4) {
+            ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
+          }
+      - name: Send dimension report
+        if: ${{ !cancelled() && success() }}
+        shell: pwsh
+        run: |
+          ./cloud-report/dimensions.ps1
+          ./cloud-report/snapshot.ps1 save
+      - uses: actions/cache/save@v4
+        with:
+          path: cloud-report/dimension-state.bin
+          key: dimensions-v1-${{ github.run_id }}-${{ github.run_attempt }}
