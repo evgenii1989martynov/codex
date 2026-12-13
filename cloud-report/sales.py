@@ -169,13 +169,13 @@ def values(row):
 
 
 def number(value):
-    return "Данные не получены" if value is None else f"{value:,.2f}".rstrip("0").rstrip(".").replace(",", " ")
+    return "Данные не получены" if value is None else f"{value:,.2f}".rstrip("0").rstrip(".").replace(",", "\u00a0").replace(".", ",")
 
 
 def pair(data, keys):
     if any(data.get(k) is None for k in keys):
         return "Данные не получены"
-    return f"{number(data.get(keys[0]))} шт., {number(data.get(keys[1]))} ₽"
+    return f"{number(data.get(keys[0]))} шт. · {number(data.get(keys[1]))} ₽"
 
 
 def sum_known(items):
@@ -191,11 +191,30 @@ def main():
     week_start = yesterday - timedelta(days=6)
     prior_end = week_start - timedelta(days=1)
     prior_start = prior_end - timedelta(days=6)
-    weeks = f"{prior_start}–{prior_end} → {week_start}–{yesterday}"
-    daily = [f"Продажи и заказы · {yesterday}", "Прямые API WB и Ozon · заказы в штуках, включая отмены. Продажи по цене продавца до вычета возвратов. Выкупы — заказы этого дня, выкупленные в тот же день."]
-    top = [f"Топ продаж · {yesterday}"]
-    drops = [f"Наибольшие потери продаж · {weeks}"]
-    advertising = [f"Реклама · {yesterday}", "WB — списания, Ozon — начисления за продвижение. ДРР от продаж.", weeks]
+    stamp = yesterday.strftime("%d.%m.%Y")
+    previous = f"{prior_start:%d.%m}–{prior_end:%d.%m}"
+    current = f"{week_start:%d.%m}–{yesterday:%d.%m}"
+    daily = [f"📊 Заказы и продажи · 1/4\n{stamp}"]
+    top = [f"🏆 Топ продаж по сумме · 2/4\n{stamp}"]
+    drops = [f"📉 Снижение продаж · 3/4\n{previous} → {current} · на {stamp}"]
+    advertising = [f"📣 Реклама · 4/4\n{stamp}"]
+    details = defaultdict(list)
+    campaigns = defaultdict(list)
+
+    def sales_block(title, data):
+        return (f"{title}\nЗаказы   {pair(data, ORDERS)}\n"
+                f"Продажи   {pair(data, SALES)}\nВыкупы   {pair(data, DELIVERED)}")
+
+    def money(value):
+        return "Данные не получены" if value is None else f"{number(abs(value))} ₽"
+
+    def ads_pair(data):
+        drr = data.get("DRR")
+        if data.get("Adv") is None:
+            return "Данные не получены"
+        ratio = "нет данных" if drr is None else f"{number(drr)}%"
+        return f"{money(data['Adv'])} · ДРР {ratio}"
+
     best, losses, totals = [], [], {}
     incomplete = False
 
@@ -215,14 +234,14 @@ def main():
             day = aggregate(yesterday, yesterday, ORDERS + DELIVERED + SALES + ADS)
             incomplete |= any(day.get(k) is None for k in ORDERS + SALES + ADS)
             totals.setdefault(platform, []).append(day)
-            daily.append(f"{label} | заказы {pair(day, ORDERS)} | выкупы {pair(day, DELIVERED)} | продажи {pair(day, SALES)}")
-            adv = day.get("Adv")
-            advertising.append(f"{label} | расход {number(abs(adv) if adv is not None else None)} ₽ | ДРР {number(day.get('DRR'))}% | заказы {pair(day, ORDERS)} | продажи {pair(day, SALES)}")
         except (URLError, ValueError, KeyError):
             incomplete = True
-            totals.setdefault(platform, []).append({})
-            daily.append(f"{label} | данные недоступны")
-            advertising.append(f"{label} | данные за день недоступны")
+            day = {}
+            totals.setdefault(platform, []).append(day)
+        owner = "ИП " + label.split(" ", 1)[1]
+        details[platform].append(sales_block(owner, day))
+        campaigns[platform].append(
+            f"{owner}\nРасход   {ads_pair(day)}\nЗаказы   {pair(day, ORDERS)}\nПродажи   {pair(day, SALES)}")
         try:
             for row in fetch(yesterday, yesterday, group, SALES):
                 sale = values(row)
@@ -231,7 +250,7 @@ def main():
                     best.append((sale["SalesSum"], sale["SalesCount"], label, dims.get("OfferID") or dims[id_key], dims.get("Name") or ""))
         except (URLError, ValueError, KeyError):
             incomplete = True
-            top.append(f"{label} | продажи — Данные не получены")
+            top.append(f"⚠️ {label} · продажи — Данные не получены")
         try:
             periods = [(prior_start, prior_end), (week_start, yesterday)]
             before, after = [
@@ -249,34 +268,42 @@ def main():
                     losses.append((loss, label, sku, old, new))
         except (URLError, ValueError, KeyError):
             incomplete = True
-            drops.append(f"{label} | продажи — Данные не получены")
+            drops.append(f"⚠️ {label} · продажи — Данные не получены")
         try:
             before_ads = aggregate(prior_start, prior_end, ADS)
             after_ads = aggregate(week_start, yesterday, ADS)
-            def ads_pair(data):
-                spend = data.get("Adv")
-                return f"{number(abs(spend) if spend is not None else None)} ₽, ДРР {number(data.get('DRR'))}%"
-            advertising.append(f"{label} | недели: {ads_pair(before_ads)} → {ads_pair(after_ads)}")
+            campaigns[platform][-1] += (f"\n{previous}   {ads_pair(before_ads)}"
+                                        f"\n{current}   {ads_pair(after_ads)}")
         except (URLError, ValueError, KeyError):
             incomplete = True
-            advertising.append(f"{label} | сравнение недель недоступно")
+            campaigns[platform][-1] += "\n⚠️ Сравнение недель недоступно"
 
     for platform, rows in totals.items():
-        label = {"wb": "WB", "ozon": "Ozon"}[platform]
         summed = {key: sum_known(row.get(key) for row in rows) for key in ORDERS + DELIVERED + SALES}
-        daily.append(f"Итого {label} | заказы {pair(summed, ORDERS)} | выкупы {pair(summed, DELIVERED)} | продажи {pair(summed, SALES)}")
+        title = "🟣 Wildberries" if platform == "wb" else "🔵 Ozon"
+        header = "──────────────\n" + title
+        daily.extend([sales_block(header + " · итого", summed), *details[platform]])
         spend = sum_known(abs(row["Adv"]) if row.get("Adv") is not None else None for row in rows)
-        advertising.append(f"Итого {label} | расход {number(spend)} ₽")
+        advertising.extend([f"{header} · расход {money(spend)}", *campaigns[platform]])
+    daily.append("ℹ️ Заказы включают отмены. Продажи указаны до вычета возвратов. Выкупы учитываются только в день заказа.\nИсточник — API WB и Ozon.")
+    advertising.append("ℹ️ WB — списания, Ozon — начисления за продвижение. ДРР рассчитана от продаж.")
     for rank, (amount, count, label, sku, name) in enumerate(sorted(best, key=lambda row: row[:2], reverse=True)[:10], 1):
-        top.append(f"{rank}. {sku} {name[:60]} · {label} | {number(count)} шт., {number(amount)} ₽")
+        badge = {1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"{rank}.")
+        item = " ".join(str(sku).split())[:100]
+        top.append(f"{badge} {item} {name[:60]}".rstrip() + f" · {label}\n{number(amount)} ₽ · {number(count)} шт.")
     for rank, (loss, label, sku, old, new) in enumerate(sorted(losses, key=lambda row: row[0], reverse=True)[:10], 1):
         change = -loss / old["SalesSum"] * 100 if old["SalesSum"] else None
-        drops.append(f"{rank}. {sku} · {label} | {pair(old, SALES)} → {pair(new, SALES)} | потеря {number(loss)} ₽ ({number(change)}%)")
-    top.append(f"Позиций в рейтинге: {min(10, len(best))}.")
-    drops.append(f"Позиций в рейтинге: {min(10, len(losses))}.")
+        item = " ".join(str(sku).split())[:100]
+        percent = f" ({number(change)}%)" if change is not None else ""
+        drops.append(f"{rank}. {item} · {label}\n−{number(loss)} ₽{percent}\n"
+                     f"Было   {pair(old, SALES)}\nСтало   {pair(new, SALES)}")
+    if not best:
+        top.append("Нет позиций для рейтинга.")
+    if not losses:
+        drops.append("По доступным данным нет позиций для рейтинга.")
     for index, lines in enumerate((daily, top, drops, advertising), 1):
         with open(f"report-{index}.txt", "w", encoding="utf-8") as output:
-            output.write("\n".join(lines))
+            output.write("\n\n".join(lines))
     if incomplete:
         print("Some report sections are incomplete. See the report for the affected accounts.")
 
