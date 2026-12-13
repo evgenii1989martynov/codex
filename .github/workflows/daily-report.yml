@@ -48,8 +48,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      TORGSTAT_TOKEN: ${{ secrets.TORGSTAT_TOKEN }}
-      TORGSTAT_ACCOUNTS: ${{ secrets.TORGSTAT_ACCOUNTS }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
@@ -64,12 +62,10 @@ jobs:
       - name: Check configuration
         shell: pwsh
         run: |
-          $names = @('TORGSTAT_TOKEN','TORGSTAT_ACCOUNTS','TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID',
-            'WB_STARTSEVA_TOKEN','WB_MARTYNOV_TOKEN','OZON_STARTSEVA_TOKEN','OZON_MARTYNOV_TOKEN',
-            'OZON_STARTSEVA_CLIENT_ID','OZON_MARTYNOV_CLIENT_ID','DIMENSION_STATE_KEY')
+          $names = @('TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID',
+            'DIMENSION_STATE_KEY')
           $missing = $names.Where({ ![Environment]::GetEnvironmentVariable($_) })
           if ($missing) { throw "Missing Actions secrets: $($missing -join ', ')" }
-          [void]($env:TORGSTAT_ACCOUNTS | ConvertFrom-Json)
           if ([Convert]::FromBase64String($env:DIMENSION_STATE_KEY).Length -ne 32) {
             throw 'DIMENSION_STATE_KEY must encode 32 random bytes'
           }
