@@ -77,11 +77,15 @@ jobs:
       - name: Restore encrypted dimension snapshot
         shell: pwsh
         run: ./cloud-report/snapshot.ps1 restore
-      - name: Send sales reports
+      - name: Generate sales reports
+        id: generate
         shell: pwsh
         run: |
           python ./cloud-report/sales.py
           if ($LASTEXITCODE -ne 0) { throw 'Sales report generation failed' }
+      - name: Send personal sales reports
+        shell: pwsh
+        run: |
           foreach ($index in 1..4) {
             ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
           }
@@ -95,3 +99,15 @@ jobs:
         with:
           path: cloud-report/dimension-state.bin
           key: dimensions-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Send four daily reports to the team group
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        shell: pwsh
+        env:
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
+        run: |
+          $env:TELEGRAM_CHAT_ID = "$env:TELEGRAM_CHAT_ID".Trim()
+          if ($env:TELEGRAM_CHAT_ID -notmatch '^-\d+$') { throw 'Missing or invalid group setting' }
+          foreach ($index in 1..4) {
+            ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
+            Start-Sleep -Seconds 2
+          }
