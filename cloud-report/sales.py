@@ -45,6 +45,8 @@ def collect(platform, account, end):
     start = end - timedelta(days=13)
     sales, ads, orders = {}, {}, {}
     token = os.environ.get(f"{platform.upper()}_{account}_TOKEN", "")
+    articles = {}
+
     def attempt(metric, day, operation):
         try:
             check(token)
@@ -76,7 +78,11 @@ def collect(platform, account, end):
                 if start <= day <= end and row["saleID"].startswith("S"):
                     if day == end and row.get("srid") in ordered_ids:
                         sold_today.append(Decimal(row["priceWithDisc"]))
-                    result.setdefault(day, []).append((row["supplierArticle"] or str(row["nmId"]), 1, Decimal(row["priceWithDisc"])))
+                    article = (row.get("supplierArticle") or "").strip()
+                    key = article or ("nm", row["nmId"])
+                    if article:
+                        articles[key] = article
+                    result.setdefault(day, []).append((key, 1, Decimal(row["priceWithDisc"])))
             return result
 
         def wb_ads():
@@ -93,9 +99,9 @@ def collect(platform, account, end):
             orders.update(zip(DELIVERED, (len(sold_today), sum(sold_today))))
         ads = attempt("ads", start, wb_ads) or {}
     else:
-        def oz(method, body):
+        def oz(method, body, version="v1"):
             client = os.environ[f"OZON_{account}_CLIENT_ID"]
-            return request("https://api-seller.ozon.ru/v1/" + method,
+            return request(f"https://api-seller.ozon.ru/{version}/" + method,
                            {"Client-Id": client, "Api-Key": token, "Content-Type": "application/json"}, body)
 
         def oz_orders():
@@ -140,6 +146,27 @@ def collect(platform, account, end):
             sales[day], ads[day] = attempt("finance", day, lambda: finance(day)) or (None, None)
             sleep(0.25)
 
+        # Resolve each account separately. Keep SKU as the internal comparison key.
+        skus = sorted({sku for rows in sales.values() for sku, _, _ in rows or []})
+
+        def lookup(batch):
+            items = oz("product/info/list", {"sku": batch}, "v3")["items"]
+            found = defaultdict(set)
+            for item in items:
+                article = (item.get("offer_id") or "").strip()
+                if article:
+                    for source in [item, *(item.get("sources") or [])]:
+                        key = str(source.get("sku"))
+                        if key in batch:
+                            found[key].add(article)
+            return {k: next(iter(v)) for k, v in found.items() if len(v) == 1}
+
+        for i in range(0, len(skus), 500):
+            batch = skus[i:i+500]
+            articles.update(attempt("articles", end, lambda: lookup(batch)) or {})
+        if len(articles) != len(skus):
+            print(platform, account, "Unresolved articles:", len(skus) - len(articles))
+
     def fetch(first, last, grouping, metrics):
         days = [first + timedelta(days=n) for n in range((last-first).days + 1)]
         grouped = defaultdict(lambda: [0, Decimal(0)])
@@ -150,7 +177,7 @@ def collect(platform, account, end):
                     grouped[sku][1] += price
         if grouping != "all":
             check(grouped)
-            return [{"dimensions": {"SKU": sku, "NmID": sku, "OfferID": sku},
+            return [{"dimensions": {"SKU": sku, "NmID": sku, "OfferID": articles.get(sku)},
                      "values": {"current": dict(zip(SALES, pair))}} for sku, pair in grouped.items()]
         data = orders.copy() if first == last == end else {}
         if grouped:
@@ -247,7 +274,7 @@ def main():
                 sale = values(row)
                 if (sale.get("SalesCount") or 0) > 0 and sale.get("SalesSum") is not None:
                     dims = row["dimensions"]
-                    best.append((sale["SalesSum"], sale["SalesCount"], label, dims.get("OfferID") or dims[id_key], dims.get("Name") or ""))
+                    best.append((sale["SalesSum"], sale["SalesCount"], label, dims.get("OfferID") or "⚠️ Артикул не получен", dims.get("Name") or ""))
         except (URLError, ValueError, KeyError):
             incomplete = True
             top.append(f"⚠️ {label} · продажи — Данные не получены")
@@ -264,7 +291,7 @@ def main():
                     continue
                 loss = old["SalesSum"] - new["SalesSum"]
                 if loss > 0:
-                    sku = row["dimensions"].get("OfferID") or card_id
+                    sku = row["dimensions"].get("OfferID") or "⚠️ Артикул не получен"
                     losses.append((loss, label, sku, old, new))
         except (URLError, ValueError, KeyError):
             incomplete = True
