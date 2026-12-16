@@ -90,6 +90,8 @@ jobs:
             ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
           }
       - name: Send dimension report
+        env:
+          DIMENSION_GROUP_COPY: ${{ runner.temp }}/dimensions.json
         if: ${{ !cancelled() && success() }}
         shell: pwsh
         run: |
@@ -99,7 +101,7 @@ jobs:
         with:
           path: cloud-report/dimension-state.bin
           key: dimensions-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Send four daily reports to the team group
+      - name: Send four daily reports and dimensions to the team group
         if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
         shell: pwsh
         env:
@@ -110,4 +112,21 @@ jobs:
           foreach ($index in 1..4) {
             ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
             Start-Sleep -Seconds 2
+          }
+          $copy = Join-Path $env:RUNNER_TEMP 'dimensions.json'
+          if (Test-Path -LiteralPath $copy) {
+            $part = [IO.Path]::GetTempFileName()
+            try {
+              $chunks = Get-Content -LiteralPath $copy -Raw | ConvertFrom-Json
+              foreach ($chunk in $chunks) {
+                [IO.File]::WriteAllText($part, $chunk)
+                ./cloud-report/send-telegram-sales-report.ps1 -ReportPath $part
+                Start-Sleep -Seconds 2
+              }
+            } finally {
+              [IO.File]::Delete($part)
+              [IO.File]::Delete($copy)
+            }
+          } else {
+            Write-Warning 'No new dimension report was generated for the group.'
           }
