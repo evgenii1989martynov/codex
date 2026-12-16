@@ -150,6 +150,7 @@ try {
         $lines.Add('')
     }
 
+    $parts = [Collections.Generic.List[string]]::new()
     $reportPath = [IO.Path]::GetTempFileName()
     try {
         $chunk = ''
@@ -157,6 +158,7 @@ try {
             if ($chunk.Length + $line.Length -gt 3800) {
                 [IO.File]::WriteAllText($reportPath, $chunk, [Text.Encoding]::UTF8)
                 & (Join-Path $PSScriptRoot 'send-telegram-sales-report.ps1') -ReportPath $reportPath
+                $parts.Add([IO.File]::ReadAllText($reportPath))
                 $chunk = ''
             }
             $chunk += "$line`n"
@@ -164,6 +166,10 @@ try {
         if ($chunk.Trim()) {
             [IO.File]::WriteAllText($reportPath, $chunk.Trim(), [Text.Encoding]::UTF8)
             & (Join-Path $PSScriptRoot 'send-telegram-sales-report.ps1') -ReportPath $reportPath
+            $parts.Add([IO.File]::ReadAllText($reportPath))
+        }
+        if ($env:DIMENSION_GROUP_COPY) {
+            [IO.File]::WriteAllText($env:DIMENSION_GROUP_COPY, (ConvertTo-Json -InputObject $parts.ToArray() -Compress))
         }
         $draft = "$today.tmp"
         [IO.File]::WriteAllText($draft, ($state | ConvertTo-Json -Depth 8), [Text.Encoding]::UTF8)
