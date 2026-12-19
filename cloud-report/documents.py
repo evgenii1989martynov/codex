@@ -304,7 +304,7 @@ def logistics_totals(rows):
     amounts=[v.get('Logistics') for _,v in rows]
     units=sum_known([v.get('SalesCount') for _,v in rows])
     expense=sum_known([-v for v in amounts]) if rows and all(v is not None for v in amounts) else None
-    return [expense,expense/units if expense is not None and units and units>0 else None]
+    return [expense,Decimal(expense)/Decimal(units) if expense is not None and units and units>0 else None]
 
 order_issues={}
 logistics_accounts=[]
