@@ -56,6 +56,9 @@ jobs:
       OZON_MARTYNOV_TOKEN: ${{ secrets.OZON_MARTYNOV_TOKEN }}
       OZON_STARTSEVA_CLIENT_ID: ${{ secrets.OZON_STARTSEVA_CLIENT_ID }}
       OZON_MARTYNOV_CLIENT_ID: ${{ secrets.OZON_MARTYNOV_CLIENT_ID }}
+      TORGSTAT_TOKEN: ${{ secrets.TORGSTAT_TOKEN }}
+      TORGSTAT_ACCOUNTS: ${{ secrets.TORGSTAT_ACCOUNTS }}
+      TELEGRAM_REPORT_GROUP_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
       DIMENSION_STATE_KEY: ${{ secrets.DIMENSION_STATE_KEY }}
     steps:
       - uses: actions/checkout@v4
@@ -77,56 +80,18 @@ jobs:
       - name: Restore encrypted dimension snapshot
         shell: pwsh
         run: ./cloud-report/snapshot.ps1 restore
-      - name: Generate sales reports
-        id: generate
-        shell: pwsh
+      - name: Prepare and validate documents
         run: |
-          python ./cloud-report/sales.py
-          if ($LASTEXITCODE -ne 0) { throw 'Sales report generation failed' }
-      - name: Send personal sales reports
-        shell: pwsh
-        run: |
-          foreach ($index in 1..4) {
-            ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
-          }
-      - name: Send dimension report
-        env:
-          DIMENSION_GROUP_COPY: ${{ runner.temp }}/dimensions.json
-        if: ${{ !cancelled() && success() }}
-        shell: pwsh
-        run: |
-          ./cloud-report/dimensions.ps1
-          ./cloud-report/snapshot.ps1 save
+          set -e
+          python -m pip install -q openpyxl==3.1.5 reportlab==4.4.3
+          pwsh -File cloud-report/dimensions.ps1
+          python cloud-report/documents.py
+          pwsh -File cloud-report/snapshot.ps1 save
       - uses: actions/cache/save@v4
         with:
           path: cloud-report/dimension-state.bin
           key: dimensions-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Send four daily reports and dimensions to the team group
-        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+      - name: Deliver documents
+        if: github.event_name == 'schedule' && github.run_attempt == '1'
         shell: pwsh
-        env:
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
-        run: |
-          $env:TELEGRAM_CHAT_ID = "$env:TELEGRAM_CHAT_ID".Trim()
-          if ($env:TELEGRAM_CHAT_ID -notmatch '^-\d+$') { throw 'Missing or invalid group setting' }
-          foreach ($index in 1..4) {
-            ./cloud-report/send-telegram-sales-report.ps1 -ReportPath "report-$index.txt"
-            Start-Sleep -Seconds 2
-          }
-          $copy = Join-Path $env:RUNNER_TEMP 'dimensions.json'
-          if (Test-Path -LiteralPath $copy) {
-            $part = [IO.Path]::GetTempFileName()
-            try {
-              $chunks = Get-Content -LiteralPath $copy -Raw | ConvertFrom-Json
-              foreach ($chunk in $chunks) {
-                [IO.File]::WriteAllText($part, $chunk)
-                ./cloud-report/send-telegram-sales-report.ps1 -ReportPath $part
-                Start-Sleep -Seconds 2
-              }
-            } finally {
-              [IO.File]::Delete($part)
-              [IO.File]::Delete($copy)
-            }
-          } else {
-            Write-Warning 'No new dimension report was generated for the group.'
-          }
+        run: ./cloud-report/send-telegram-sales-report.ps1
