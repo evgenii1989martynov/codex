@@ -131,6 +131,8 @@ def feedback(kind):
 def supply_report():
     from math import ceil
     from sales import request as marketplace_request
+    def stock_api(method,body):
+        return marketplace_request('https://api-seller.ozon.ru/'+method,headers,body)
     from collections import Counter
     orders,stock,incoming=Counter(),Counter(),Counter()
     first=today-timedelta(days=28)
@@ -156,14 +158,14 @@ def supply_report():
             check(len(goods)<1000)
             for r in goods: incoming[r['vendorCode']]+=max(0,r['quantity']-(r.get('readyForSaleQuantity') or 0))
     else:
-        goods=oz('v3/product/list',{'filter':{'visibility':'ALL'},'limit':1000})['result']
+        goods=stock_api('v3/product/list',{'filter':{'visibility':'ALL'},'limit':1000})['result']
         check(len(goods['items'])==goods['total'])
         skus=sorted(set(r['sku'] for r in goods['items'] if r.get('sku')))
         check(skus)
         known=set()
         for i in range(0,len(skus),100):
-            if i: sleep(5)
-            rows=oz('v1/analytics/stocks',{'skus':skus[i:i+100]})['items']
+            if i: sleep(12)
+            rows=stock_api('v1/analytics/stocks',{'skus':skus[i:i+100]})['items']
             for r in rows:
                 a=r['offer_id']
                 known.add(a)
@@ -180,7 +182,7 @@ def supply_report():
                 if not page['has_next']: break
                 check(page['cursor'] and body.get('cursor')!=page['cursor'])
                 body['cursor']=page['cursor']
-                sleep(.3)
+                sleep(.55)
             else: raise ValueError('Posting pagination')
     check(orders and known)
     rows=[]
