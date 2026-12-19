@@ -261,40 +261,44 @@ def wb_order_issues(kind):
         cell[1]+=abs(Decimal(row['priceWithDisc']))
     return periods
 
-def oz_order_issues(a,b):
-    # The analytics endpoint is rate limited across seller requests.
-    from sales import request as marketplace_request
-
-    by_sku={}
-    offset=0
+def oz_order_issues():
+    moscow=timezone(timedelta(hours=3))
+    start=str(prev-timedelta(days=1))+'T21:00:00Z'
+    stop=str(end)+'T20:59:59.999Z'
+    periods=[[defaultdict(lambda:[0,None]) for _ in range(2)] for _ in range(2)]
+    last_id=0
+    seen=set()
     for _ in range(50):
-        page=marketplace_request('https://api-seller.ozon.ru/v1/analytics/data',headers,{
-            'date_from':str(a),'date_to':str(b),'metrics':['returns','cancellations'],
-            'dimension':['sku'],'limit':1000,'offset':offset,
-        })['result']
-        batch=page['data']
+        page=oz('v1/returns/list',{
+            'filter':{'logistic_return_date':{'time_from':start,'time_to':stop}},
+            'limit':500,'last_id':last_id,
+        })
+        batch=page['returns']
         for row in batch:
-            sku=str(row['dimensions'][0]['id'])
-            check(sku not in by_sku and len(row['metrics'])==2)
-            by_sku[sku]=row['metrics']
-        if len(batch)<1000: break
-        offset+=len(batch)
-    else:
-        raise ValueError('Analytics pagination')
-    unresolved=[sku for sku,v in by_sku.items() if any(v) and sku not in sku_map]
-    for i in range(0,len(unresolved),500):
-        rows=oz('v3/product/info/list',{'sku':unresolved[i:i+500]})['items']
-        for row in rows:
-            for source in [row]+(row.get('sources') or []):
-                if source.get('sku') and row.get('offer_id'):
-                    sku_map[str(source['sku'])]=row['offer_id']
-    result=[defaultdict(lambda:[0,None]),defaultdict(lambda:[0,None])]
-    for sku,counts in by_sku.items():
-        article=sku_map.get(sku) or missing
-        for index,count in enumerate(counts):
-            check(count is not None and count>=0)
-            result[index][article][0]+=count
-    return result
+            key=row['id']
+            check(key not in seen)
+            seen.add(key)
+            kind=row['type'].casefold()
+            if kind=='cancellation':
+                index=1
+            elif kind in ('clientreturn','fullreturn','partialreturn'):
+                index=0
+            else:
+                print(label,'Ozon event type outside returns and cancellations')
+                continue
+            stamp=datetime.fromisoformat(row['logistic']['return_date'].replace('Z','+00:00'))
+            day=stamp.astimezone(moscow).date()
+            if not prev<=day<=end: continue
+            product=row['product']
+            article=(product.get('offer_id') or '').strip() or missing
+            quantity=product['quantity']
+            check(quantity is not None and quantity>0)
+            periods[index][int(day>=week)][article][0]+=quantity
+        if not page['has_next']:
+            return periods
+        check(batch and batch[-1]['id']!=last_id)
+        last_id=batch[-1]['id']
+    raise ValueError('Returns pagination')
 
 def logistics_totals(rows):
     amounts=[v.get('Logistics') for _,v in rows]
@@ -369,11 +373,10 @@ for platform in ('wb','ozon'):
             periods=safe(title+' за 14 дней',lambda:wb_order_issues(kind))
             if periods is not None: order_issues[label,index]=periods
     else:
-        previous_issues=safe('Возвраты и отмены за прошлые 7 дней',lambda:oz_order_issues(prev,week-timedelta(days=1)))
-        current_issues=safe('Возвраты и отмены за последние 7 дней',lambda:oz_order_issues(week,end))
-        for index in range(2):
-            order_issues[label,index]=[p[index] if p is not None else None for p in (previous_issues,current_issues)]
-
+        issues=safe('Возвраты и отмены за 14 дней',oz_order_issues)
+        if issues is not None:
+            for index,periods in enumerate(issues):
+                order_issues[label,index]=periods
     previous_logistics=logistics_totals([r for rows in before.values() for r in rows]) if before else [None,None]
     current_logistics=logistics_totals([r for rows in now.values() for r in rows]) if now else [None,None]
     logistics_accounts.append([label,previous_logistics,current_logistics])
@@ -964,8 +967,8 @@ for index,title in enumerate(['Возвраты','Отмены']):
             note(y+169+i*38+rank*18,f'{p} {rank+1}   /   {article}   •   {name}   •   {num(prior_qty)} → {num(qty)} шт.')
         if not top: note(y+169+i*38,f'Лидеры {p}   /   н/д')
 note(653,'WB учитывает цену со скидкой продавца. Ozon передаёт количество событий.')
-note(673,'Эти API не возвращают причины отмен и возвратов в используемой выгрузке.')
-foot('Доля возвратов от заказов не рассчитывается: даты событий и заказов различаются.')
+note(673,'Ozon считает возвраты и отмены по дате записи в логистике возвратов.')
+foot('WB — дата продажи со знаком возврата или дата отмены. Ozon — записи FBO и FBS.')
 
 start(14,compare_period+'  /  Торгстарт')
 head(128,'Расходы по кабинетам','₽ и ₽ за проданную шт.')
