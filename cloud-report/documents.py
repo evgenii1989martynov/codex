@@ -207,30 +207,74 @@ detail=desc(detail,3)
 trend.sort(key=lambda r:r[4] if r[4]!=None else 1e30)
 risk.sort(key=lambda r:r[-1])
 def workbook(name,sheets):
+    from openpyxl.worksheet.properties import PageSetupProperties
+    from openpyxl.formatting.rule import DataBarRule
     book=Workbook()
     book.remove(book.active)
-    for title,header,rows,source in sheets:
+    for idx,(title,header,rows,source) in enumerate(sheets,1):
         sh=book.create_sheet(title)
         fields=header.split('|')
-        sh.append([title+'   /   '+source])
-        sh.merge_cells(start_row=1,end_row=1,start_column=1,end_column=len(fields))
+        accent='AC402B' if title in ('Топ-10','Риски запасов','Упущенные продажи') else '126C65'
+        sh.sheet_properties.tabColor=accent
+        sh.sheet_view.showGridLines=False
+        sh.sheet_view.zoomScale=90
+        sh.sheet_properties.pageSetUpPr=PageSetupProperties(fitToPage=True)
+        sh.page_setup.orientation='landscape'
+        sh.page_setup.fitToWidth=1
+        sh.page_setup.fitToHeight=0
+        sh.print_title_rows='1:3'
+        for i,s in enumerate([f'  {idx:02}    /    {title}', '  '+source],1):
+            sh.merge_cells(start_row=i,end_row=i,start_column=1,end_column=len(fields))
+            c=sh.cell(i,1,s)
+            c.fill=PatternFill('solid',fgColor='12263E' if i==1 else 'E7EFF4')
+            c.font=Font(name='Calibri',size=17 if i==1 else 11,bold=i==1,color='FFFFFF' if i==1 else '334D62')
+            c.alignment=Alignment(vertical='center',wrap_text=True)
+            sh.row_dimensions[i].height=37 if i==1 else 31
         sh.append(fields)
-        for row in rows or [['Нет строк для отображения']]:
-            sh.append([float(x) if isinstance(x,Decimal) else x if x!=None else 'н/д' for x in row])
         for i,col in enumerate(fields,1):
-            sh.column_dimensions[get_column_letter(i)].width=max(21,len(col)+4,36 if 'Артикул' in col or 'Статус' in col else 0)
-        for row in sh:
-            for c in row:
+            w=22 if i==1 else 18
+            if 'Артикул' in col: w=34
+            if 'Статус' in col or 'мм' in col: w=27
+            if title=='Источники': w=[23,35,65][i-1]
+            if len(fields)<=4: w=max(24,w)
+            sh.column_dimensions[get_column_letter(i)].width=w
+            c=sh.cell(3,i)
+            c.font=Font(name='Calibri',size=11,bold=True,color='FFFFFF')
+            c.fill=PatternFill('solid',fgColor=accent)
+            c.alignment=Alignment(vertical='center',wrap_text=True,indent=1)
+        sh.row_dimensions[3].height=36
+        for ri,row in enumerate(rows or [['Нет строк']],4):
+            h=25
+            for i,v in enumerate(row,1):
+                col=fields[i-1]
+                numeric=isinstance(v,(int,float,Decimal))
+                c=sh.cell(ri,i,float(v) if isinstance(v,Decimal) else v if v!=None else 'н/д')
                 if c.data_type=='f': c.data_type='s'
-                c.number_format='#,##0.00' if isinstance(c.value,float) else 'General'
-                if c.row<=2:
-                    c.fill=PatternFill('solid',fgColor='18334C' if c.row==1 else '116861')
-                    c.font=Font(name='Calibri',bold=True,color='FFFFFF',size=12)
-                elif c.row%2==0: c.fill=PatternFill('solid',fgColor='EAF4F6')
-                c.alignment=Alignment(vertical='center',wrap_text=True)
-            sh.row_dimensions[row[0].row].height=37
-        sh.freeze_panes='B3'
-        sh.auto_filter.ref='A2:'+get_column_letter(len(fields))+str(sh.max_row)
+                bg='F1F6FA' if ri%2 else 'FFFFFF'
+                fg='19304A' if v!=None else '62778B'
+                bold=False
+                if i==1 and str(v).startswith(('WB','Ozon')):
+                    fg,bg=('6435A5','F1EBFF') if str(v).startswith('WB') else ('1853AF','E6F1FF')
+                    bold=True
+                if numeric:
+                    dec='0.00' if '%' in col or '₽' in col or 'Дней' in col else '0'
+                    c.number_format='#,##'+dec+(' " %"' if '%' in col else '')
+                    if (v<0 and col in ('Прибыль ₽','Разница ₽','Изменение %')) or (col=='Маржа %' and v<10) or (col=='Дней запаса' and v<7) or (col=='Оценка' and v<=3):
+                        fg,bg,bold='A13320','FFEAE3',True
+                    elif (col=='Маржа %' and v>=10) or (col=='Изменение %' and v>0):
+                        fg,bg,bold='066555','DEF5EC',True
+                elif v in ('Изменено','Без ответа'): fg,bg,bold='A13320','FFEAE3',True
+                if not numeric:
+                    width=sh.column_dimensions[get_column_letter(i)].width
+                    h=max(h,18*(1+int(len(str(v))/(width*.8)))+6)
+                c.font=Font(name='Calibri',size=11,bold=bold,color=fg)
+                c.fill=PatternFill('solid',fgColor=bg)
+                c.alignment=Alignment(horizontal='right' if numeric else 'left',vertical='center',indent=1,wrap_text=not numeric,shrink_to_fit=numeric)
+            sh.row_dimensions[ri].height=h
+        sh.freeze_panes='B4' if title in ('День','Неделя','Источники') else 'C4'
+        sh.auto_filter.ref='A3:'+get_column_letter(len(fields))+str(sh.max_row)
+        if title=='Топ-10' and rows:
+            sh.conditional_formatting.add('E4:E'+str(sh.max_row),DataBarRule(start_type='num',start_value=0,end_type='max',color='FFBBA3'))
     book.save(name)
     check(len(load_workbook(name,read_only=True).sheetnames)==len(sheets))
 source=f'API WB и Ozon • {end:%d.%m.%Y}'
@@ -253,104 +297,178 @@ workbook('Аналитика.xlsx',[
 workbook('Потери прибыли.xlsx',[
 ('Топ-10',pair+'Прошлые 7 дней ₽|Последние 7 дней ₽|Снижение ₽|Изменение %',falls[:10],ts),card,var,notes])
 
-font=subprocess.check_output(['fc-match','-f','%{file}','DejaVu Sans'],text=True)
-pdfmetrics.registerFont(TTFont('Body',font))
-pdf=Canvas('Сводка.pdf',pagesize=(595,842))
-def line(s,size=11,color='#193750'):
-    global y
-    s=str(s)
-    while pdfmetrics.stringWidth(s,'Body',size)>512: s=s[:-4]+'…'
+
+def fontfile(bold):
+    return subprocess.check_output(['fc-match','-f','%{file}','DejaVu Sans'+(':style=Bold' if bold else '')],text=True)
+for face in ('Text','Bold'):
+    pdfmetrics.registerFont(TTFont(face,fontfile(face=='Bold')))
+W,H=520,780
+pdf=Canvas('Сводка.pdf',pagesize=(W,H))
+pdf.setTitle('Вкалывают роботы • '+end.strftime('%d.%m.%Y'))
+navy='#14283F'
+ink='#162C43'
+muted='#53697D'
+teal='#087568'
+red='#B43B26'
+ice='#F0F5F8'
+white='#FFFFFF'
+purple='#7539B6'
+blue='#1B5DC5'
+mint='#67ECD0'
+def box(x,y,w,h,color,r=0):
     pdf.setFillColor(color)
-    pdf.setFont('Body',size)
-    pdf.drawString(40,y,s)
-    y-=size+10
-def section(title):
-    global y
-    y=790
-    line('ВКАЛЫВАЮТ РОБОТЫ     /     '+end.strftime('%d.%m.%Y'),11,'#167972')
-    line(title,22)
-def heading(s):
-    global y
-    y-=12
-    line(s,14,'#167972')
-def fmt(n):
-    return f'{n:,.2f}'.replace(',',' ').replace('.',',') if n!=None else 'н/д'
-def listing(rows,i,unit=' ₽'):
-    if not rows: line('Нет строк для рейтинга. Проверьте лист «Источники».')
-    for r in rows[:10]: line(f'{r[0]}    ·    {str(r[1])[:40]}    ·    {fmt(r[i])}{unit}')
-section('Заказы и продажи')
-line(source+'   •   суммы в рублях')
-for p in ['WB','Ozon']:
+    pdf.roundRect(x,H-y-h,w,h,r,fill=1,stroke=0)
+def txt(x,y,s,size=11,color=ink,b=False,right=False,width=None):
+    face='Bold' if b else 'Text'
+    s=str(s).replace('\n',' ')
+    if width:
+        while size>8 and pdfmetrics.stringWidth(s,face,size)>width: size-=.25
+        if pdfmetrics.stringWidth(s,face,size)>width:
+            while s and pdfmetrics.stringWidth(s+'…',face,size)>width: s=s[:-1]
+            s+='…'
+    pdf.setFont(face,size)
+    pdf.setFillColor(color)
+    (pdf.drawRightString if right else pdf.drawString)(x,H-y,s)
+def num(v,d=0):
+    return 'н/д' if v is None else f'{v:,.{d}f}'.replace(',',' ').replace('.',',').replace('-','−')
+def cash(v,d=0):
+    return num(v,d)+(' ₽' if v!=None else '')
+def pct(v):
+    return num(v,1)+(' %' if v!=None else '')
+def page(n,title,sub):
+    box(0,0,W,H,white)
+    box(0,0,W,108,navy)
+    for i,h in enumerate([6,11,16]): box(26+i*6,33-h,4,h,mint,1)
+    txt(53,32,'ВКАЛЫВАЮТ РОБОТЫ',10,mint,True)
+    txt(494,32,today.strftime('%d.%m.%Y')+'    /    '+str(n).zfill(2)+'   из   05',10,white,False,True)
+    txt(26,69,title,26,white,True,width=465)
+    txt(27,92,sub,11,'#C9D8E5',width=465)
+    box(26,742,468,1,'#D6E0E7')
+    txt(26,762,'WB   /   OZON     •     УТРЕННИЙ ОТЧЁТ',9,muted,True)
+    txt(494,762,'н/д — данные не получены',9,muted,right=True)
+def head(y,s,tag=''):
+    txt(26,y,s,15,ink,True,width=344)
+    txt(494,y,tag,10,muted,False,True,width=117)
+def note(y,s):
+    txt(26,y,s,10,muted,width=468)
+def brand(s): return purple if str(s).startswith('WB') else blue
+def rowbase(i,y,h):
+    if i%2==0: box(26,y,468,h,ice,4)
+def listing(y,rows,i,unit='₽',count=10,step=25,color=teal,empty='Нет позиций для сравнения по доступным данным.'):
+    rows=rows[:count]
+    if not rows:
+        txt(28,y+17,empty,10,muted,width=460)
+        return
+    scale=max([abs(r[i]) for r in rows if r[i]!=None]+[Decimal('0.00001')])
+    for j,r in enumerate(rows):
+        yy=y+j*step
+        rowbase(j,yy,step)
+        base=yy+step/2+4
+        txt(33,base,f'{j+1:02}',9,muted,True)
+        txt(57,base,r[0],10,brand(r[0]),True,width=103)
+        txt(168,base,r[1],11,ink,width=158)
+        v=r[i]
+        if unit=='дн.':
+            txt(385,base,num(r[2])+' шт.',10,muted,False,True,55)
+        elif v!=None:
+            box(333,base-7,54,5,'#DBE4EB',2)
+            bar=54*float(abs(v))/float(scale)
+            if bar>0: box(333,base-7,max(2,bar),5,color,1)
+        txt(486,base,(num(v,1 if unit in ('%','дн.') else 0)+' '+unit) if v!=None else 'н/д',11,color,True,True,94)
+def sums(rs,i):
+    return sum_known([r[i] for r in rs])
+page(1,'Продажи за '+end.strftime('%d.%m.%Y'),'Данные WB и Ozon за день  •  Продажи до вычета возвратов')
+for x,p,c,bg in [(26,'WB',purple,'#F3EDFE'),(266,'Ozon',blue,'#EAF3FF')]:
     rows=[r for r in daily if r[0].startswith(p)]
-    heading(p)
-    for name,q,o,c,s,a,d in rows:
-        line(f'{name}    /    заказы {q or "н/д"} шт. на {fmt(o)} ₽    /    продажи {fmt(c)} шт. на {fmt(s)} ₽',10)
-        line(f'Реклама {fmt(a)} ₽    •    ДРР {fmt(d)} %',10)
-    line('Итого заказы '+fmt(sum_known([r[2] for r in rows]))+' ₽     •     продажи '+fmt(sum_known([r[4] for r in rows]))+' ₽')
-heading('Топ продаж за день')
-listing(detail,3)
-line('Продажи до возвратов. Заказы включают отмены. н/д — данные не получены.',9)
+    box(x,126,228,144,bg,10)
+    txt(x+14,150,'Wildberries' if p=='WB' else p,13,c,True)
+    txt(x+214,150,num(sums(rows,3))+' шт.',11,c,True,True)
+    txt(x+14,183,cash(sums(rows,4),2),23,ink,True,width=201)
+    for j,(label,value) in enumerate([('Заказы',cash(sums(rows,2),2)),('Заказано',num(sums(rows,1))+' шт.'),('Реклама',cash(sums(rows,5),2))]):
+        txt(x+14,206+j*22,label,11,muted)
+        txt(x+214,206+j*22,value,11,ink,True,True,122)
+head(300,'По кабинетам','за день')
+def grid(y,headers,rows,formats,warning=None,step=29):
+    cols=[257,346,427,486]
+    txt(34,y,'Кабинет',10,muted,True)
+    for x,s in zip(cols,headers): txt(x,y,s,10,muted,True,True)
+    for j,r in enumerate(rows):
+        yy=y+9+j*step
+        rowbase(j,yy,step)
+        txt(34,yy+step/2+4,r[0],11,brand(r[0]),True,width=116)
+        for k,(x,v,form,w) in enumerate(zip(cols,r[1:],formats,[100,85,77,55])):
+            flag=warning and warning(k,v)
+            txt(x,yy+step/2+4,form(v),11,red if flag else ink,k==1 or flag,True,w)
+grid(324,['Заказы, ₽','Продажи, ₽','Реклама, ₽','ДРР'],[[r[0],r[2],r[4],r[5],r[6]] for r in daily],[num,num,num,pct])
+head(479,'Топ-10 по продажам','за день')
+listing(491,detail,3,step=22)
+note(732,'Заказы включают отмены. Точные суммы по кабинетам приведены в Excel.')
 pdf.showPage()
-section('Прибыль и реклама')
-line(ts,10)
-for name,rev,profit,margin,adv,drr,loss in weekly:
-    heading(name)
-    line(f'Выручка {fmt(rev)} ₽   •   прибыль {fmt(profit)} ₽   •   маржа {fmt(margin)} %')
-    line(f'Реклама {fmt(adv)} ₽   •   ДРР {fmt(drr)} %   •   упущено {fmt(loss)} ₽')
-heading('Снижение прибыли за 7 дней к предыдущим 7')
-listing(falls,4)
+page(2,'Прибыль и реклама',period+'   •   Торгстарт   /   до внешних расходов')
+head(142,'Экономика недели','за 7 дней')
+grid(166,['Выручка, ₽','Прибыль, ₽','Маржа','ДРР'],[r[:4]+[r[5]] for r in weekly],[num,num,pct,pct],lambda k,v:v!=None and ((k==2 and v<10) or (k==1 and v<0)))
+head(320,'Расходы и упущенная выручка')
+for i,r in enumerate(weekly):
+    y=334+i*24
+    rowbase(i,y,24)
+    txt(34,y+16,r[0],10,brand(r[0]),True)
+    txt(300,y+16,'Реклама  '+cash(r[4]),10,ink,False,True,145)
+    txt(485,y+16,'Упущено  '+cash(r[6]),10,ink,False,True,175)
+head(463,'Снижение прибыли','по карточкам')
+note(484,f'Сравнение с периодом {prev:%d.%m.%Y} – {week-timedelta(days=1):%d.%m.%Y}. Показана сумма снижения.')
+listing(495,falls,4,step=21,color=red)
+note(727,'В рейтинге только подтверждённые связки. Красным выделена маржа ниже 10%.')
 pdf.showPage()
-section('Планёрка за неделю')
-line(period)
-heading('Снижение продаж, рубли')
-listing([r for r in trend if r[4]!=None and r[4]<0],4)
-heading('Остатки меньше чем на неделю')
-listing(risk,4,' дн.')
-heading('Приоритеты')
-line('1. Проверить доступность товаров с наименьшим запасом.')
-line('2. Разобрать падение прибыли по вариантам карточек.')
-line('3. Проверить расходы на рекламу при марже ниже 10%.')
+page(3,'Продажи и запасы',period+'   •   Сравнение с предыдущими 7 днями')
+head(140,'Снижение продаж','изменение, ₽')
+listing(154,[r for r in trend if r[4]!=None and r[4]<0],4,step=22,color=red)
+head(407,'Запаса меньше чем на неделю','заказы  /  запас')
+listing(421,risk,4,'дн.',step=22,color=red)
+box(26,656,468,75,'#E5F6F1',7)
+for i,s in enumerate(['Проверить наличие товаров с самым коротким запасом.','Разобрать падение прибыли по вариантам карточек.','Проверить рекламу карточек с маржой ниже 10%.']):
+    txt(38,676+i*21,str(i+1).zfill(2),10,teal,True)
+    txt(67,676+i*21,s,11,ink)
 pdf.showPage()
-section('Контроль каталога')
-heading('Снижение цен к предыдущему снимку')
-if not any(r[-1]!=None for r in prices): line('Нет сопоставимых цен. Нужны два снимка.')
-else: listing([r for r in prices if r[-1]!=None and r[-1]<0],-1,' %')
-heading('Изменения габаритов')
-changes=[r for r in dims if r[-1]=='Изменено']
-for r in changes[:5]: line(f'{r[0]}   {r[1]}   {r[3]} → {r[4]} мм',10)
-if not changes: line('Изменений не выявлено среди сопоставимых замеров.')
-heading('Низкие оценки и вопросы')
-for r in [r for r in quality if r[2]=='Вопросы' or (r[3] and r[3]<=3)][:6]:
-    line(f'{r[0]}   {r[1]}   {r[2]}   {r[3] or ""}   {r[4] or ""}')
-line('Подробности и пропуски данных — в книге «Аналитика».',10)
+page(4,'Цены и качество','Проверка каталога на '+today.strftime('%d.%m.%Y')+'   •   Обратная связь за '+end.strftime('%d.%m.%Y'))
+head(143,'Снижение цен','изменение, %')
+listing(157,sorted([r for r in prices if r[-1]!=None and r[-1]<0],key=lambda r:r[-1]),-1,'%',step=22,color=red,empty='Нет сопоставимых цен.' if not any(r[-1]!=None for r in prices) else 'Снижений среди сопоставимых цен нет.')
+head(409,'Изменения габаритов','мм')
+def lines(y,rs,empty):
+    if not rs: note(y+18,empty)
+    for i,(name,article,value) in enumerate(rs):
+        yy=y+i*22
+        rowbase(i,yy,22)
+        txt(33,yy+15,name,10,brand(name),True,width=106)
+        txt(144,yy+15,article,10,ink,width=141)
+        txt(486,yy+15,value,10,ink,False,True,192)
+lines(421,[(r[0],r[1],f'{r[3]} → {r[4]}') for r in dims if r[-1]=='Изменено'][:5],'Изменений среди сопоставимых замеров не выявлено.' if any(r[-1]=='Без изменений' for r in dims) else 'Нет сопоставимых замеров.')
+head(563,'Вопросы и низкие оценки')
+lines(577,[(r[0],r[1],('Вопрос' if r[2]=='Вопросы' else 'Оценка '+str(r[3]))+'   '+(r[4] or '')) for r in quality if r[2]=='Вопросы' or (r[3] and r[3]<=3)][:6],'В доступных данных нет вопросов или низких оценок.')
+note(731,'Доступность данных по кабинетам указана на листе «Источники» в книге «Аналитика».')
 pdf.showPage()
-section(['Финансы','Матрица ассортимента','Замороженные деньги','Точки роста','Потери прибыли','Конкуренты','Итоги недели'][today.weekday()])
-line(period)
 mode=today.weekday()
-if mode==0:
-    heading('Прибыль кабинетов за неделю до внешних расходов')
-    for r in weekly: line(f'{r[0]}    •    {fmt(r[2])} ₽    •    маржа {fmt(r[3])} %')
-elif mode==1:
-    heading('Лидеры продаж по выручке за неделю')
-    listing(desc([r for r in trend if r[3]!=None],3)[:6],3)
-elif mode==2:
-    heading('Остатки без заказов за неделю, шт.')
-    listing(desc(idle,2)[:6],2,' шт.')
-elif mode==3:
-    heading('Рост продаж к прошлой неделе')
-    listing(desc([r for r in trend if r[4]!=None and r[4]>0],4)[:6],4)
-elif mode==4:
-    heading('Снижение прибыли по карточкам')
-    listing(falls[:6],4)
-elif mode==5: line('Данные конкурентов недоступны. Ниже собственные показатели.')
+page(5,['Финансы','Матрица ассортимента','Замороженные деньги','Точки роста','Потери прибыли','Конкуренты','Итоги недели'][mode],period+'   •   Раздел дня')
+if mode in (0,6):
+    head(143,'Итоги по кабинетам')
+    grid(165,['Выручка, ₽','Прибыль, ₽','Маржа','ДРР'],[r[:4]+[r[5]] for r in weekly],[num,num,pct,pct])
+elif mode==5:
+    box(26,130,468,122,ice,9)
+    txt(41,159,'Нет подтверждённых данных конкурентов',14,ink,True)
+    txt(41,186,'Для сравнения нужны предложения с теми же размерами',11,ink)
+    txt(41,205,'и комплектацией. Ниже приведены свои показатели.',11,ink)
+    txt(41,232,'Источник  /  Торгстарт, до внешних расходов',10,muted)
 else:
-    heading('Итоги недели по кабинетам')
-    for r in weekly: line(f'{r[0]}    •    выручка {fmt(r[1])} ₽    •    прибыль {fmt(r[2])} ₽')
-heading('Упущенная выручка по данным Торгстарта')
-listing(lost[:7],2)
-heading('Карточки с маржой ниже 10%')
-listing(sorted([r for r in cards if r[6]!=None and r[6]<10 and r[3]=='Подтверждена'],key=lambda r:r[6])[:7],6,' %')
+    title,rs,i,u={1:('Лидеры продаж',desc([r for r in trend if r[3]!=None],3),3,'₽'),2:('Остатки без заказов',desc(idle,2),2,'шт.'),3:('Рост продаж',desc([r for r in trend if r[4]!=None and r[4]>0],4),4,'₽'),4:('Снижение прибыли',falls,4,'₽')}[mode]
+    head(141,title)
+    listing(153,rs,i,u,6,22,red if mode==4 else teal)
+head(318,'Упущенная выручка','оценка, ₽')
+listing(331,lost,2,count=7,step=23)
+head(530,'Маржа ниже 10%','по карточкам')
+listing(544,sorted([r for r in cards if r[6]!=None and r[6]<10 and r[3]=='Подтверждена'],key=lambda r:r[6]),6,'%',7,23,red)
+note(729,'Подробные суммы и состав карточек приведены в таблицах Excel.')
 pdf.save()
 check(Path('Сводка.pdf').read_bytes().rstrip().endswith(b'%%EOF'))
 print('Validated two workbooks and one PDF')
+
+
 
