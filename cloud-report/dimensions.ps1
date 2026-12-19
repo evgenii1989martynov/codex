@@ -74,7 +74,7 @@ function Get-Cards($account) {
             if ($factor -and @($raw | Where-Object { $null -ne $_ -and $_ -gt 0 }).Count -eq 3) {
                 $dims = ($raw | ForEach-Object { ([decimal]$_ * $factor).ToString('0.###', $culture) }) -join ' x '
             }
-            $cards.Add([pscustomobject]@{ Id = $id; Sku = ($sku -replace '[\r\n]+', ' '); Dimensions = $dims })
+            $cards.Add([pscustomobject]@{ Id = $id; GroupKey = $card.imtID; Sku = ($sku -replace '[\r\n]+', ' '); Dimensions = $dims })
         }
         if ($more -and !$cursors.Add($cursorValue)) { throw 'Repeated page cursor' }
         if ($more -and $account.Platform -eq 'WB') { Start-Sleep -Milliseconds 650 }
@@ -85,7 +85,7 @@ function Get-Cards($account) {
 
 try {
     if ((Test-Path -LiteralPath $today) -and !$RetryMissing) {
-        Write-Output "Dimension report already sent for $day"
+        Write-Output "Snapshot already collected for $day"
         return
     }
     $current = if (Test-Path -LiteralPath $today) {
@@ -150,31 +150,5 @@ try {
         $lines.Add('')
     }
 
-    $parts = [Collections.Generic.List[string]]::new()
-    $reportPath = [IO.Path]::GetTempFileName()
-    try {
-        $chunk = ''
-        foreach ($line in $lines) {
-            if ($chunk.Length + $line.Length -gt 3800) {
-                [IO.File]::WriteAllText($reportPath, $chunk, [Text.Encoding]::UTF8)
-                & (Join-Path $PSScriptRoot 'send-telegram-sales-report.ps1') -ReportPath $reportPath
-                $parts.Add([IO.File]::ReadAllText($reportPath))
-                $chunk = ''
-            }
-            $chunk += "$line`n"
-        }
-        if ($chunk.Trim()) {
-            [IO.File]::WriteAllText($reportPath, $chunk.Trim(), [Text.Encoding]::UTF8)
-            & (Join-Path $PSScriptRoot 'send-telegram-sales-report.ps1') -ReportPath $reportPath
-            $parts.Add([IO.File]::ReadAllText($reportPath))
-        }
-        if ($env:DIMENSION_GROUP_COPY) {
-            [IO.File]::WriteAllText($env:DIMENSION_GROUP_COPY, (ConvertTo-Json -InputObject $parts.ToArray() -Compress))
-        }
-        $draft = "$today.tmp"
-        [IO.File]::WriteAllText($draft, ($state | ConvertTo-Json -Depth 8), [Text.Encoding]::UTF8)
-        if ($current) { [IO.File]::Replace($draft, $today, "$today.bak") }
-        else { [IO.File]::Move($draft, $today) }
-        Write-Output "Dimension report sent."
-    } finally { [IO.File]::Delete($reportPath) }
+    [IO.File]::WriteAllText($today, ($state | ConvertTo-Json -Depth 8))
 } finally { $lock.Dispose() }

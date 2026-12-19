@@ -1,26 +1,23 @@
-param(
-    [Parameter(Mandatory = $true)]
-    [string] $ReportPath
-)
-
-$ErrorActionPreference = 'Stop'
-if (!$env:TELEGRAM_BOT_TOKEN -or !$env:TELEGRAM_CHAT_ID) { throw 'Missing Telegram settings' }
-$botToken = $env:TELEGRAM_BOT_TOKEN
-$report = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ReportPath).Path, [Text.Encoding]::UTF8)
-$payload = @{ chat_id = $env:TELEGRAM_CHAT_ID; text = $report } | ConvertTo-Json -Compress
-
-try {
-    $result = Invoke-RestMethod -Uri ('https://api.telegram.org/bot' + $botToken + '/sendMessage') `
-        -Method Post -ContentType 'application/json; charset=utf-8' `
-        -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -MaximumRedirection 0 -TimeoutSec 20
-} catch {
-    if ($_.Exception.Response) {
-        throw ('Telegram returned HTTP ' + [int]$_.Exception.Response.StatusCode)
-    }
-    throw 'Telegram request failed'
+$ErrorActionPreference='Stop'
+if ($env:GITHUB_EVENT_NAME -ne 'schedule' -or $env:GITHUB_RUN_ATTEMPT -ne '1') {throw 'Scheduled delivery only'}
+$files=@('Аналитика.xlsx','Потери прибыли.xlsx','Сводка.pdf')
+$destinations=@($env:TELEGRAM_CHAT_ID.Trim(),$env:TELEGRAM_REPORT_GROUP_ID.Trim())
+if($destinations[0] -notmatch '^\d+$' -or $destinations[1] -notmatch '^-\d+$'){throw 'Invalid destinations'}
+$base='https://api.telegram.org/bot'+$env:TELEGRAM_BOT_TOKEN
+foreach($id in $destinations){
+ try{$chat=Invoke-RestMethod "$base/getChat" -Method Post -Body @{chat_id=$id} -TimeoutSec 20 -MaximumRedirection 0}catch{throw 'Chat check failed'}
+ if(!$chat.ok -or [string]$chat.result.id -ne $id -or ($id.StartsWith('-') -and $chat.result.title -notmatch 'Итоги')){throw 'Destination mismatch'}
 }
-
-if (!$result.ok -or !$result.result.message_id) {
-    throw 'Telegram did not confirm delivery'
+$failed=0
+foreach($id in $destinations){
+ foreach($name in $files){
+  try{
+   $file=Get-Item -LiteralPath $name
+   $r=Invoke-RestMethod "$base/sendDocument" -Method Post -Form @{chat_id=$id;document=$file} -MaximumRedirection 0 -TimeoutSec 90
+   if(!$r.ok -or !$r.result.message_id -or [string]$r.result.chat.id -ne $id -or $r.result.document.file_size -ne $file.Length){throw 'Receipt missing'}
+   Write-Output "Confirmed document $name"
+  }catch{$failed++;Write-Warning "Unconfirmed document $name"}
+  Start-Sleep -Seconds 2
+ }
 }
-Write-Output ('Telegram message sent. Message ID: ' + $result.result.message_id)
+if($failed){throw "Unconfirmed deliveries: $failed"}
