@@ -24,14 +24,16 @@ def request(url,headers,body=None):
 
 def check_destinations():
     for key in ['TELEGRAM_CHAT_ID','TELEGRAM_REPORT_GROUP_ID']:
+        print('Checking',key)
         target=os.environ[key].strip()
-        chat=request('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN']+'/getChat',{'Content-Type':'application/json'},{'chat_id':target})['result']
+        chat=request('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN'].strip()+'/getChat',{'Content-Type':'application/json'},{'chat_id':target})['result']
         check(str(chat['id'])==target)
-        check(chat['type']=='private' if key=='TELEGRAM_CHAT_ID' else 'Итоги' in chat['title'])
+        check(chat['type']=='private' if key=='TELEGRAM_CHAT_ID' else 'итоги' in chat['title'].casefold())
     print('Both destinations verified')
 try:
     check_destinations()
-except Exception:
+except Exception as error:
+    print('Destination check',type(error).__name__,getattr(error,'code',''))
     raise RuntimeError('Check Telegram destinations') from None
 
 today=datetime.now(timezone(timedelta(hours=3))).date()
