@@ -711,14 +711,24 @@ listing(378,bad,5,count=10,step=28,color=red)
 note(687,'Сверьте возвраты, тарифы логистики и рекламу по вариантам карточки.')
 foot('Маржа площадки рассчитана от общей выручки двух кабинетов.')
 
+fallback_names=[n for n in names if n not in supply_ok]
+fallback_rows=[[n,a,q,d,None,None] for n,a,c,q,d in risk if n in fallback_names]
 supply_rows.sort(key=lambda r:-r[-1])
+display_supply=supply_rows[:12]
+if fallback_names:
+    display_supply=supply_rows[:8]+fallback_rows[:4]
+    if len(display_supply)<12: display_supply+=supply_rows[8:8+12-len(display_supply)]
 start(7,f'Спрос за 28 дней   /   {today-timedelta(days=28):%d.%m}–{end:%d.%m.%Y}')
 panel(128,'Запас менее 7 дней   /   ориентир на 30 дней',
       '    •    '.join(n+' '+(str(len(subset(supply_rows,n))) if n in supply_ok else 'н/д') for n in names[:2]),
       '    •    '.join(n+' '+(str(len(subset(supply_rows,n))) if n in supply_ok else 'н/д') for n in names[2:]))
 table(220,[(34,100,'Кабинет',False),(141,120,'Артикул',False),(311,46,'Запас',True),(363,47,'Дней',True),(421,54,'В пути',True),(486,60,'Нужно',True)],
-      [[n,a,num(q),num(d,1),num(t),num(v)] for n,a,q,d,t,v in supply_rows[:12]],29,'Нет доступных позиций для расчёта пополнения.')
-note(626,'Количество в штуках. Ориентир учитывает остаток и подтверждённые поступления.')
+      [[n,a,num(q),num(d,1),num(t),num(v)] for n,a,q,d,t,v in display_supply],29,'Нет доступных позиций для расчёта пополнения.')
+if fallback_names:
+    note(608,'Только риск по темпу за 7 дней из Торгстарта   /   '+', '.join(fallback_names))
+    note(628,'Для этих кабинетов нет полного расчёта за 28 дней. В пути и нужно пополнить — н/д.')
+else:
+    note(626,'Количество в штуках. Ориентир учитывает остаток и подтверждённые поступления.')
 note(650,'Спрос без отмен. WB учитывает склады площадки, Ozon включает FBO и FBS.')
 note(674,'Планы поставок и наличие на своём складе проверьте до заказа.')
 foot('Дневной спрос рассчитан за 28 дней. В кратком обзоре использован темп за 7 дней.')
