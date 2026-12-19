@@ -101,6 +101,9 @@ def price_list():
         else:
             page=oz('v5/product/info/prices',dict(cursor=cursor,filter=dict(visibility='ALL'),limit=1000))
             for r in page['items']:
+                item=items.get(str(r['product_id']))
+                if item and r['price'].get('min_price')!=None:
+                    item['MinPrice']=float(r['price']['min_price'])
                 if r['price'].get('price'): result[str(r['product_id'])]=float(r['price']['price'])
             cursor=page.get('cursor')
             if not cursor or len(page['items'])<1000: break
@@ -125,6 +128,107 @@ def feedback(kind):
             if not page.get('has_next') or (page[kind] and stamp<start): break
             body['last_id']=page['last_id']
 
+def supply_report():
+    from math import ceil
+    from sales import request as marketplace_request
+    from collections import Counter
+    orders,stock,incoming=Counter(),Counter(),Counter()
+    first=today-timedelta(days=28)
+    if wb:
+        h=dict(headers,**{'Content-Type':'application/json'})
+        rows=marketplace_request('https://statistics-api.wildberries.ru/api/v1/supplier/orders?dateFrom='+str(first),h)
+        check(0<len(rows)<80000)
+        for r in rows:
+            if str(first)<=r['date'][:10]<=str(end) and not r['isCancel'] and 'продав' not in r['warehouseType'].lower():
+                orders[r['supplierArticle']]+=1
+        rows=request('https://seller-analytics-api.wildberries.ru/api/analytics/v1/stocks-report/wb-warehouses',h,{'limit':250000,'offset':0})['data']['items']
+        check(0<len(rows)<250000)
+        for r in rows:
+            art=items.get(str(r['nmId']),{}).get('Sku')
+            if art: stock[art]+=r['quantity']
+        known={x.get('Sku') for x in items.values()}
+        url='https://supplies-api.wildberries.ru/api/v1/supplies'
+        batches=request(url+'?limit=1000&offset=0',h,{'statusIDs':[3,4]})
+        check(len(batches)<1000)
+        for x in batches:
+            if not x.get('supplyID') or (x.get('supplyDate') or x['createDate'])[:10]<str(first): continue
+            goods=request(url+'/'+str(x['supplyID'])+'/goods?limit=1000&offset=0',h)
+            check(len(goods)<1000)
+            for r in goods: incoming[r['vendorCode']]+=max(0,r['quantity']-(r.get('readyForSaleQuantity') or 0))
+    else:
+        goods=oz('v3/product/list',{'filter':{'visibility':'ALL'},'limit':1000})['result']
+        check(len(goods['items'])==goods['total'])
+        skus=sorted(set(r['sku'] for r in goods['items'] if r.get('sku')))
+        check(skus)
+        known=set()
+        for i in range(0,len(skus),100):
+            if i: sleep(5)
+            rows=oz('v1/analytics/stocks',{'skus':skus[i:i+100]})['items']
+            for r in rows:
+                a=r['offer_id']
+                known.add(a)
+                stock[a]+=r['available_stock_count']
+                incoming[a]+=r['transit_stock_count']
+        check(known)
+        for method in ('v3/posting/fbo/list','v4/posting/fbs/list'):
+            body={'sort_dir':'ASC','filter':{'since':str(first-timedelta(days=1))+'T21:00:00.000Z','to':str(end)+'T20:59:59.999Z'},'limit':100}
+            for _ in range(400):
+                page=marketplace_request('https://api-seller.ozon.ru/'+method,headers,body)
+                for r in page['postings']:
+                    if 'cancel' not in r['status'].lower():
+                        for x in r['products']: orders[x['offer_id']]+=x['quantity']
+                if not page['has_next']: break
+                check(page['cursor'] and body.get('cursor')!=page['cursor'])
+                body['cursor']=page['cursor']
+                sleep(.3)
+            else: raise ValueError('Posting pagination')
+    check(orders and known)
+    rows=[]
+    for a,n in orders.items():
+        if not a or a not in known or n<=0: continue
+        days=28*stock[a]/n
+        need=ceil(n*30/28-stock[a]-incoming[a])
+        if days<7 and need>0: rows.append([label,a,stock[a],days,incoming[a],need])
+    return rows
+
+supply_rows=[]
+supply_ok=set()
+month_start=today-timedelta(days=30)
+prior_start=today-timedelta(days=60)
+month_cards=[]
+month_articles=[]
+month_ok=set()
+details_qty={}
+buyouts={}
+minprices=[]
+def collect_month(new,old):
+    for key,rows in new.items():
+        past_rows=old.get(key,[])
+        if not key[0] or not past_rows: continue
+        def compare(before,after):
+            a=total(before,'NetProfit')
+            b=total(after,'NetProfit')
+            if a is None or b is None: return
+            def change(metric):
+                x,y=total(before,metric),total(after,metric)
+                if x is None or y is None: return
+                return abs(y)-abs(x) if metric=='Adv' else y-x
+            return [a,b,a-b,(b-a)*100/abs(a) if a else None,change('GrossRevenue'),change('Adv'),change('OrdersCount')]
+        summary=compare([v for _,v in past_rows],[v for _,v in rows])
+        if not summary: continue
+        main=rows[0][0]
+        if summary[2]>0: month_cards.append([label,main,*summary])
+        def by_art(data):
+            result=defaultdict(list)
+            for art,v in data:
+                if art!=missing: result[art].append(v)
+            return result
+        prev_art=by_art(past_rows)
+        for art,vs in by_art(rows).items():
+            if art not in prev_art: continue
+            delta=compare(prev_art[art],vs)
+            if delta and delta[2]>0: month_articles.append([label,art,*delta,main])
+
 for platform in ('wb','ozon'):
   wb=platform=='wb'
   group='nm' if wb else 'sku'
@@ -146,6 +250,8 @@ for platform in ('wb','ozon'):
         art=item.get('Sku') or missing
         p=past.get(k,{})
         item['Price']=price.get(k)
+        ma,mb=p.get('MinPrice'),item.get('MinPrice')
+        if ma and mb!=None and mb<ma: minprices.append([label,art,ma,mb,100*(mb-ma)/ma])
         a,b=p.get('Price'),price.get(k)
         prices.append([label,art,previous.get('Date'),a,b,100*(b-a)/a if a and b!=None else None])
         x,y=p.get('Dimensions'),item.get('Dimensions')
@@ -155,6 +261,7 @@ for platform in ('wb','ozon'):
         sleep(0.7)
     fetch=collect(platform,account,end)
     day=values(fetch(end,end,'all',[])[0])
+    buyouts[label]=[day.get(x) for x in DELIVERED]
     daily.append([label]+[day.get(k) for k in ORDERS+SALES+ADS])
     def by_article(a,b):
         return {r['dimensions']['SKU']:(r['dimensions'].get('OfferID') or missing,values(r)) for r in fetch(a,b,group,SALES)}
@@ -166,6 +273,7 @@ for platform in ('wb','ozon'):
         art=(now.get(k) or before[k])[0]
         a=before.get(k,(None,{}))[1].get('SalesSum')
         b=now.get(k,(None,{}))[1].get('SalesSum')
+        details_qty[label,art]=(before.get(k,(None,{}))[1].get('SalesCount'),now.get(k,(None,{}))[1].get('SalesCount'))
         trend.append([label,art,a,b,b-a if a!=None and b!=None else None,100*(b-a)/a if a and b!=None else None])
     links={r['Sku']:r.get('GroupKey') for r in items.values() if r.get('Sku')}
     def grouped(a,b):
@@ -178,6 +286,11 @@ for platform in ('wb','ozon'):
         return groups
     now=safe('Экономика за неделю',lambda:grouped(week,end),{})
     before=safe('Экономика за прошлую неделю',lambda:grouped(prev,week-timedelta(days=1)),{})
+    recent=safe('Прибыль за 30 дней',lambda:grouped(month_start,end),{})
+    earlier=safe('Прибыль за предыдущие 30 дней',lambda:grouped(prior_start,month_start-timedelta(days=1)),{})
+    if recent and earlier:
+        collect_month(recent,earlier)
+        if any(k[0] and k in earlier for k in recent): month_ok.add(label)
     allrows=[v for rows in now.values() for _,v in rows]
     weekly.append([label,*stats(aggregate(allrows)),total(allrows,'LostRevenue')])
     for k,rows in now.items():
@@ -196,6 +309,10 @@ for platform in ('wb','ozon'):
             if count and stock!=None and 7*stock/count<7: risk.append([label,r,count,stock,7*stock/count])
             if (v.get('LostRevenue') or 0)>0: lost.append([label,r,v['LostRevenue']])
     print(platform,account,'day',all(x!=None for x in daily[-1][1:5]),'weekly',bool(now),'groups',any(k[0] for k in now))
+    supply=safe('Остатки и поставки',supply_report)
+    if supply is not None:
+        supply_ok.add(label)
+        supply_rows.extend(supply)
 path.write_text(json.dumps(state,ensure_ascii=False),encoding='utf8')
 if not any(r[4]!=None or r[2]!=None for r in daily): raise RuntimeError('No daily data')
 
@@ -336,15 +453,20 @@ def cash(v,d=0):
 def pct(v):
     return num(v,1)+(' %' if v!=None else '')
 def page(n,title,sub):
+    pdf.bookmarkPage('page'+str(n))
+    pdf.addOutlineEntry(title,'page'+str(n))
     box(0,0,W,H,white)
     box(0,0,W,108,navy)
     for i,h in enumerate([6,11,16]): box(26+i*6,33-h,4,h,mint,1)
     txt(53,32,'ВКАЛЫВАЮТ РОБОТЫ',10,mint,True)
-    txt(494,32,today.strftime('%d.%m.%Y')+'    /    '+str(n).zfill(2)+'   из   05',10,white,False,True)
+    txt(494,32,today.strftime('%d.%m.%Y')+'    /    '+str(n).zfill(2)+'   из   18',10,white,False,True)
     txt(26,69,title,26,white,True,width=465)
     txt(27,92,sub,11,'#C9D8E5',width=465)
     box(26,742,468,1,'#D6E0E7')
-    txt(26,762,'WB   /   OZON     •     УТРЕННИЙ ОТЧЁТ',9,muted,True)
+    if n!=6:
+        txt(26,762,'К содержанию   /   12 отчётов',10,teal,True)
+        pdf.linkRect('', 'page6',(20,5,220,36),thickness=0)
+    else: txt(26,762,'WB   /   OZON',10,muted,True)
     txt(494,762,'н/д — данные не получены',9,muted,right=True)
 def head(y,s,tag=''):
     txt(26,y,s,15,ink,True,width=344)
@@ -466,6 +588,230 @@ listing(331,lost,2,count=7,step=23)
 head(530,'Маржа ниже 10%','по карточкам')
 listing(544,sorted([r for r in cards if r[6]!=None and r[6]<10 and r[3]=='Подтверждена'],key=lambda r:r[6]),6,'%',7,23,red)
 note(729,'Подробные суммы и состав карточек приведены в таблицах Excel.')
+titles=['Заказы и продажи','Топ-10 продаж','Снижение продаж','Реклама','Сторож рекламы','Сторож прибыли','Сторож остатков','Сторож цен','Габариты упаковки','Сторож качества','Утренняя планёрка','Потери прибыли за 30 дней']
+daily_date=end.strftime('%d.%m.%Y')
+month_period=f'{month_start:%d.%m}–{end:%d.%m.%Y} к {prior_start:%d.%m}–{month_start-timedelta(days=1):%d.%m.%Y}'
+platforms=['WB','Ozon']
+names=[r[0] for r in daily]
+def subset(rows,name): return [r for r in rows if r[0]==name or r[0].startswith(name+' ')]
+def ratio(a,b): return 100*a/b if a!=None and b else None
+def start(n,subtitle):
+    pdf.showPage()
+    page(6+n,titles[n-1],f'Отчёт {n:02} / 12    •    '+subtitle)
+def panel(y,a,b,c=''):
+    box(26,y,468,75 if c else 56,'#E7F5F2',7)
+    txt(39,y+22,a,13,teal,True,width=440)
+    txt(39,y+43,b,11,ink,width=440)
+    if c: txt(39,y+62,c,11,ink,width=440)
+def table(y,columns,rows,h=30,empty='Нет сопоставимых данных.'):
+    box(26,y,468,26,navy,4)
+    for x,w,label_col,right in columns:
+        txt(x,y+17,label_col,9,white,True,right,w)
+    if not rows: note(y+48,empty)
+    for j,row in enumerate(rows):
+        yy=y+27+j*h
+        rowbase(j,yy,h)
+        for k,((x,w,_,right),s) in enumerate(zip(columns,row)):
+            c=brand(s) if k==0 and str(s).startswith(('WB','Ozon')) else red if str(s).startswith('−') else ink
+            txt(x,yy+h/2+4,s,10.5,c,k==0 or k==len(row)-1,right,w)
+def rowtext(y,j,a,b,tag='',height=47):
+    yy=y+j*height
+    rowbase(j,yy,height)
+    txt(34,yy+17,a,11,ink,True,width=312 if tag else 450)
+    if tag: txt(485,yy+17,tag,11,red if tag.startswith('−') else teal,True,True,130)
+    txt(34,yy+34,b,10,muted,width=450)
+def pair_name(r): return r[0]+'   /   '+str(r[1])
+def delta(a,b):
+    if a==None or b==None: return 'н/д'
+    return num(a)+' → '+num(b)
+def signed(v):
+    return ('+' if v!=None and v>0 else '')+cash(v)
+def counts(rs,name,kind):
+    if any(g[0]==name and g[1]==kind for g in gaps): return None
+    return len(rs)
+def foot(s): note(727,s)
+def top_for(rs,p): return next(iter(subset(rs,p)),None)
+def ranked(rows):
+    return sorted(rows,key=lambda r:(-r[4],r[0],str(r[1])))
+pdf.showPage()
+page(6,'Содержание','Выберите раздел для перехода к отчёту')
+for j,t in enumerate(['Продажи за день','Прибыль и реклама','Продажи и запасы','Цены и качество','Раздел дня']+titles):
+    page_num=j+1 if j<5 else j+2
+    yy=123+j*34+(15 if j>=5 else 0)
+    if j==5: box(26,yy-9,468,1,'#C6D9E5')
+    rowbase(j,yy,33)
+    txt(36,yy+21,'•' if j<5 else f'{j-4:02}',11,teal,True)
+    txt(70,yy+21,t,12,ink,True)
+    txt(482,yy+21,str(page_num)+'   →',11,teal,True,True)
+    pdf.linkRect('', 'page'+str(page_num),(26,H-yy-33,494,H-yy),thickness=0)
+start(1,daily_date+'   /   API WB и Ozon')
+panel(128,'Продажи за день   '+cash(sums(daily,4),2)+'   /   '+num(sums(daily,3))+' шт.',
+      'Заказы   '+cash(sums(daily,2),2)+'   /   '+num(sums(daily,1))+' шт.','Реклама   '+cash(sums(daily,5),2))
+cols=[(34,115,'Кабинет',False),(201,48,'Заказы',True),(302,97,'Сумма, ₽',True),(368,61,'Продажи',True),(485,110,'Сумма, ₽',True)]
+for j,p in enumerate(platforms):
+    rs=subset(daily,p)
+    y=238+j*218
+    head(y,'Wildberries' if not j else 'Ozon','шт. и рубли')
+    table(y+14,cols,[[r[0],num(r[1]),num(r[2],2),num(r[3]),num(r[4],2)] for r in rs]+[['Итого']+[num(sums(rs,i),2 if i%2==0 else 0) for i in range(1,5)]])
+    best=top_for(detail,p)
+    note(y+155,'Лидер   '+(pair_name(best)+'   •   '+cash(best[3],2) if best else 'н/д'))
+    note(y+176,'Выкупы заказов того же дня   •   '+'   /   '.join(r[0].split()[-1]+' '+num(buyouts[r[0]][0]) for r in rs))
+foot('Заказы включают отмены. Продажи указаны до вычета возвратов.')
+start(2,daily_date+'   /   API WB и Ozon')
+for j,p in enumerate(platforms):
+    r=top_for(detail,p)
+    panel(128+j*68,p+'   /   '+(str(r[1]) if r else 'н/д'),r[0]+'    •    '+cash(r[3],2)+'    /    '+num(r[2])+' шт.' if r else 'Нет подтверждённых продаж.')
+head(291,'Лидеры по сумме продаж','за день')
+table(307,[(34,110,'Кабинет',False),(152,170,'Артикул',False),(363,38,'Шт.',True),(485,115,'Продажи, ₽',True)],[[r[0],r[1],num(r[2]),num(r[3],2)] for r in detail[:10]],35)
+foot('Рейтинг по артикулам продавца. Все строки доступны на листе «Продажи».')
+drops=[r for r in trend if r[4]!=None and r[4]<0]
+start(3,f'{week:%d.%m}–{end:%d.%m.%Y} к {prev:%d.%m}–{week-timedelta(days=1):%d.%m.%Y}')
+panel(128,'Падение продаж за 7 дней','Сравнение по артикулам с подтверждёнными продажами в обоих периодах.')
+for j,r in enumerate(drops[:10]):
+    a,b=details_qty.get((r[0],r[1]),(None,None))
+    rowtext(200,j,pair_name(r),cash(r[2])+' → '+cash(r[3])+'     /     '+delta(a,b)+' шт.',cash(r[4])+'   '+pct(r[5]),50)
+if not drops: note(225,'Нет подтверждённых снижений в сопоставимых строках.')
+foot('Данные API WB и Ozon. Отсутствие строки за неделю не приравнено к нулю.')
+start(4,daily_date+'   /   Расходы за день')
+for j,p in enumerate(platforms):
+    rs=subset(daily,p)
+    y=128+258*j
+    panel(y,p+'    /    '+cash(sums(rs,5),2)+'    •    ДРР '+pct(ratio(sums(rs,5),sums(rs,4))),
+          'Продажи '+cash(sums(rs,4),2)+'    /    Заказы '+cash(sums(rs,2),2))
+    for k,r in enumerate(rs):
+        rowtext(y+72,k,r[0]+'    /    ДРР '+pct(r[6]),'Заказы '+num(r[1])+' шт. на '+cash(r[2],2)+'    •    Продажи '+num(r[3])+' шт. на '+cash(r[4],2),cash(r[5],2),60)
+note(659,'WB учитывает списания. Ozon учитывает начисления за продвижение.')
+note(682,'ДРР за день рассчитана от продаж до возвратов. Целевые лимиты не заданы.')
+foot('Продажи вариантов не приписаны отдельным рекламным кампаниям.')
+verified=[r for r in cards if r[3]=='Подтверждена']
+bad=sorted([r for r in verified if r[5]!=None and r[5]<0],key=lambda r:r[5])
+low=[r for r in verified if r[5]!=None and r[5]>=0 and r[6]!=None and r[6]<10]
+adwatch=desc([r for r in bad+low if r[7]!=None and r[7]>0],7)
+coverage='Подтверждено групп в отчёте   '+str(len(verified))+'   /   без подтверждённой связки   '+str(len(cards)-len(verified))
+start(5,period+'   /   Торгстарт')
+panel(128,'Реклама при убытке или марже ниже 10%','В сумме учтены варианты без рекламных списаний.',coverage)
+if not adwatch: note(245,'Нет подтверждённых групп для рейтинга.')
+for j,r in enumerate(adwatch[:9]):
+    rowtext(218,j,pair_name(r)+'    •    '+str(r[2])+' вар.','ДРР '+pct(r[8])+'    /    прибыль '+cash(r[5])+'    /    маржа '+pct(r[6]),cash(r[7]),48)
+note(674,'Сначала проверьте расходы и возвраты, затем запросы и конверсию.')
+foot('Справа указаны расходы на рекламу. ДРР рассчитана от выручки группы.')
+start(6,period+'   /   Торгстарт до внешних расходов')
+for j,p in enumerate(platforms):
+    rs=subset(weekly,p)
+    rev,profit=sums(rs,1),sums(rs,2)
+    panel(124+j*83,p+'   /   прибыль '+cash(profit)+'   •   маржа '+pct(ratio(profit,rev)),
+          'Выручка '+cash(rev)+'    /    реклама '+cash(sums(rs,4)),
+          '    •    '.join(r[0].split()[-1]+' '+cash(r[2]) for r in rs))
+head(319,'Убыточные карточки')
+note(343,coverage)
+note(363,'С убытком   '+(str(len(bad)) if verified else 'н/д')+'    /    Без убытка с маржой ниже 10%   '+(str(len(low)) if verified else 'н/д'))
+listing(378,bad,5,count=10,step=28,color=red)
+note(687,'Сверьте возвраты, тарифы логистики и рекламу по вариантам карточки.')
+foot('Маржа площадки рассчитана от общей выручки двух кабинетов.')
+
+supply_rows.sort(key=lambda r:-r[-1])
+start(7,f'Спрос за 28 дней   /   {today-timedelta(days=28):%d.%m}–{end:%d.%m.%Y}')
+panel(128,'Запас менее 7 дней   /   ориентир на 30 дней',
+      '    •    '.join(n+' '+(str(len(subset(supply_rows,n))) if n in supply_ok else 'н/д') for n in names[:2]),
+      '    •    '.join(n+' '+(str(len(subset(supply_rows,n))) if n in supply_ok else 'н/д') for n in names[2:]))
+table(220,[(34,100,'Кабинет',False),(141,120,'Артикул',False),(311,46,'Запас',True),(363,47,'Дней',True),(421,54,'В пути',True),(486,60,'Нужно',True)],
+      [[n,a,num(q),num(d,1),num(t),num(v)] for n,a,q,d,t,v in supply_rows[:12]],29,'Нет доступных позиций для расчёта пополнения.')
+note(626,'Количество в штуках. Ориентир учитывает остаток и подтверждённые поступления.')
+note(650,'Спрос без отмен. WB учитывает склады площадки, Ozon включает FBO и FBS.')
+note(674,'Планы поставок и наличие на своём складе проверьте до заказа.')
+foot('Дневной спрос рассчитан за 28 дней. В кратком обзоре использован темп за 7 дней.')
+start(8,today.strftime('%d.%m.%Y')+'    /    Цены продавца')
+discounts=sorted([r for r in prices if r[-1]!=None and r[-1]<0],key=lambda r:r[-1])
+def pstat(n):
+    rows=subset(prices,n)
+    comp=[r for r in rows if r[-1]!=None]
+    return n+'   '+(str(len(subset(discounts,n)))+' из '+str(len(comp)) if comp else 'н/д')
+panel(128,'Снижения среди сопоставимых цен',pstat(names[0])+'     /     '+pstat(names[1]),pstat(names[2])+'     /     '+pstat(names[3]))
+refdates=sorted({str(r[2]) for r in prices if r[2] and r[3]!=None})
+note(225,'База сравнения   '+(', '.join(refdates) if refdates else 'нет предыдущих цен'))
+table(239,[(34,103,'Кабинет',False),(143,126,'Артикул',False),(333,60,'Было, ₽',True),(405,68,'Стало, ₽',True),(485,75,'Разница',True)],[[r[0],r[1],num(r[3],2),num(r[4],2),pct(r[5])] for r in discounts[:10]],27,'Сопоставимых снижений нет.')
+head(568,'Минимальные цены Ozon')
+lines(583,[(r[0],r[1],cash(r[2],2)+' → '+cash(r[3],2)) for r in minprices[:5]],'Подтверждённых снижений минимальной цены нет или отсутствует база.')
+foot('WB сравнивается по минимальной цене размера. Остальные строки в Excel на листе «Цены».')
+changes=[r for r in dims if r[-1]=='Изменено']
+start(9,today.strftime('%d.%m.%Y')+'    /    Длина, ширина и высота в мм')
+for j,n in enumerate(names):
+    rs=subset(dims,n)
+    comp=[r for r in rs if r[-1]!='Нет замера']
+    dates=sorted({str(r[2]) for r in rs if r[2]})
+    rowtext(128,j,n+'    /    '+(', '.join(dates) or 'без базы сравнения'),
+            'Карточек '+(str(len(rs)) if rs else 'н/д')+'    •    сопоставлено '+(str(len(comp)) if rs else 'н/д')+'    •    без пары замеров '+(str(len(rs)-len(comp)) if rs else 'н/д'),
+            (str(len(subset(changes,n)))+' изм.' if comp else 'н/д'),49)
+head(359,'Изменения размеров','было → стало')
+for j,r in enumerate(changes[:6]):
+    rowtext(377,j,pair_name(r),str(r[3])+'    →    '+str(r[4])+' мм',height=48)
+if not changes: note(400,'Среди сопоставимых замеров изменений не выявлено.' if any(r[-1]=='Без изменений' for r in dims) else 'Нет сопоставимых замеров.')
+foot('Сверьте замер с упаковкой перед оценкой влияния на тариф логистики.')
+start(10,daily_date+'    /    Отзывы и вопросы')
+qrows=[]
+for n in names:
+    rs=subset(quality,n)
+    reviews=[r for r in rs if r[2]=='Отзывы']
+    scores=[r[3] for r in reviews if r[3]!=None]
+    qs=[r for r in rs if r[2]=='Вопросы']
+    c=counts(reviews,n,'Отзывы')
+    qrows.append([n,num(c),num(sum(scores)/len(scores) if scores else None,2),num(sum(v<=3 for v in scores) if c!=None and len(scores)==c else None),num(counts(qs,n,'Вопросы'))])
+table(126,[(34,114,'Кабинет',False),(226,76,'Отзывы',True),(319,87,'Средняя',True),(398,73,'1–3 балла',True),(485,80,'Вопросы',True)],qrows,32)
+head(313,'Распределение оценок','от 5 до 1')
+for j,p in enumerate(platforms):
+    scores=[r[3] for r in subset(quality,p) if r[2]=='Отзывы' and r[3]!=None]
+    note(337+21*j,p+'    /    '+('      '.join(str(i)+' бал.   '+str(scores.count(i)) for i in range(5,0,-1)) if scores else 'Нет оценок для распределения'))
+weak=sorted([r for r in quality if r[2]=='Отзывы' and r[3]!=None and r[3]<=3],key=lambda r:r[3])
+questions=[r for r in quality if r[2]=='Вопросы']
+head(393,'Низкие оценки и вопросы')
+lines(408,[(r[0],r[1],('Вопрос' if r[2]=='Вопросы' else 'Оценка '+str(r[3]))+'   '+(r[4] or '')) for r in weak[:6]+questions[:5]],'В доступных данных нет обращений для проверки.')
+note(687,'Низкая оценка сама по себе не подтверждает брак.')
+foot('Для пропущенных данных нужны права на отзывы и вопросы или выгрузка из кабинета.')
+start(11,today.strftime('%d.%m.%Y')+'   /   План на сегодня')
+panel(128,'Продажи за '+daily_date+'    •    '+cash(sums(daily,4)),
+      'WB   '+cash(sums(subset(daily,'WB'),4))+'    /    Ozon   '+cash(sums(subset(daily,'Ozon'),4)))
+head(219,'Три приоритета')
+priorities=[]
+if drops:
+    r=drops[0]
+    priorities.append(('Проверить снижение продаж',pair_name(r)+'    •    '+cash(r[4])+' за неделю. Сверить наличие и трафик.'))
+if supply_rows:
+    r=supply_rows[0]
+    priorities.append(('Сверить поставки',pair_name(r)+'    •    запас '+num(r[2])+' шт., в пути '+num(r[4])+' шт.'))
+if weak:
+    r=weak[0]
+    priorities.append(('Разобрать отзывы',pair_name(r)+'    •    оценка '+num(r[3])+' из 5. Проверить обращение.'))
+if adwatch:
+    r=adwatch[0]
+    priorities.append(('Проверить расходы на рекламу',pair_name(r)+'    •    расходы '+cash(r[7])+', прибыль '+cash(r[5])+'.'))
+priorities.extend([('Проверить цены','Сопоставить цены продавца и скидки с предыдущим замером.'),('Проверить упаковку','Сверить изменившиеся размеры с фактическими замерами.'),('Проверить доступ к данным','Сверить пропуски на листе «Источники».')])
+for j,(a,b) in enumerate(priorities[:3]): rowtext(234,j,f'0{j+1}    /    '+a,b,height=55)
+head(440,'Упущенная выручка','оценка за 7 дней')
+listing(454,lost,2,count=4,step=25)
+head(589,'Доступность данных')
+for i,n in enumerate(names):
+    issues=[r[1] for r in gaps if r[0]==n]
+    if buyouts[n][0]==None: issues.append('выкупы за день')
+    if n not in month_ok: issues.append('связки за 30 дней')
+    note(610+i*22,n+'    /    '+('Нет данных • '+', '.join(issues) if issues else 'Данные получены'))
+foot('Оценка упущенной выручки по данным Торгстарта. Цены, карточки и бюджеты не менялись.')
+start(12,month_period+'    /    Торгстарт')
+mc=ranked(month_cards)
+ma=ranked(month_articles)[:10]
+def loss_sum(p):
+    rows=subset(ma,p)
+    return cash(sums(rows,4)) if rows else 'нет строк'
+panel(125,'Снижение по выбранным артикулам   '+(cash(sums(ma,4)) if ma else 'н/д'),
+      'WB   '+loss_sum('WB')+'    /    Ozon   '+loss_sum('Ozon'),
+      'Сопоставимые группы получены по '+str(len(month_ok))+' из 4 кабинетов. Прибыль до внешних расходов.')
+head(229,'Сначала по карточкам','снижение, ₽')
+listing(241,mc,4,count=3,step=22,color=red)
+head(336,'По артикулам','изменение')
+for j,r in enumerate(ma):
+    rowtext(347,j,pair_name(r),'Δ заказов, шт.   '+('+' if r[8]!=None and r[8]>0 else '')+num(r[8])+'    /    Δ рекламы   '+signed(r[7])+'    /    Δ выручки   '+signed(r[6]),cash(-r[4])+'   '+pct(r[5]),36)
+if not ma: note(371,'Нет сопоставимых артикулов с подтверждённым снижением.')
+foot('Показаны изменения за два периода по 30 дней. Потери групп и вариантов не складываются.')
+
 pdf.save()
 check(Path('Сводка.pdf').read_bytes().rstrip().endswith(b'%%EOF'))
 print('Validated two workbooks and one PDF')
