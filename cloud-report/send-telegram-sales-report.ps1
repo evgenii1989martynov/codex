@@ -1,6 +1,8 @@
+param([switch]$DiscountsOnly)
+
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_EVENT_NAME -ne 'schedule' -or $env:GITHUB_RUN_ATTEMPT -ne '1') {throw 'Scheduled delivery only'}
-$files=@('Аналитика.xlsx','Потери прибыли.xlsx','Сводка.pdf')
+$files=if($DiscountsOnly){@('СПП WB и соинвест Ozon.pdf')}else{@('Аналитика.xlsx','Потери прибыли.xlsx','Сводка.pdf')}
 $destinations=@($env:TELEGRAM_CHAT_ID.Trim(),$env:TELEGRAM_REPORT_GROUP_ID.Trim())
 if($destinations[0] -notmatch '^\d+$' -or $destinations[1] -notmatch '^-\d+$'){throw 'Invalid destinations'}
 $base='https://api.telegram.org/bot'+$env:TELEGRAM_BOT_TOKEN.Trim()
