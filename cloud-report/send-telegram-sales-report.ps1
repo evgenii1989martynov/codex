@@ -13,7 +13,7 @@ foreach($id in $destinations){
  foreach($name in $files){
   try{
    $file=Get-Item -LiteralPath $name
-   $r=Invoke-RestMethod "$base/sendDocument" -Method Post -Form @{chat_id=$id;document=$file} -MaximumRedirection 0 -TimeoutSec 90
+   $r=Invoke-RestMethod "$base/sendDocument" -Method Post -Form @{chat_id=$id;document=$file;disable_notification='true';disable_content_type_detection='true'} -MaximumRedirection 0 -TimeoutSec 90
    if(!$r.ok -or !$r.result.message_id -or [string]$r.result.chat.id -ne $id -or $r.result.document.file_size -ne $file.Length){throw 'Receipt missing'}
    Write-Output "Confirmed document $name"
   }catch{$failed++;Write-Warning "Unconfirmed document $name"}
@@ -21,3 +21,4 @@ foreach($id in $destinations){
  }
 }
 if($failed){throw "Unconfirmed deliveries: $failed"}
+

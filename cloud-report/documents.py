@@ -8,6 +8,32 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 import subprocess,re,sys
 
+# Bound retry time for optional sections independently of the sales API.
+def request(url,headers,body=None):
+    data=json.dumps(body).encode() if body is not None else None
+    for attempt in range(2):
+        try:
+            with urlopen(Request(url,data=data,headers=headers),timeout=14) as response:
+                return json.load(response,parse_float=Decimal)
+        except HTTPError as exc:
+            if attempt or exc.code not in (429,500,502,503,504): raise
+            sleep(3)
+        except OSError:
+            if attempt: raise
+            sleep(1)
+
+def check_destinations():
+    for key in ['TELEGRAM_CHAT_ID','TELEGRAM_REPORT_GROUP_ID']:
+        target=os.environ[key].strip()
+        chat=request('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN']+'/getChat',{'Content-Type':'application/json'},{'chat_id':target})['result']
+        check(str(chat['id'])==target)
+        check(chat['type']=='private' if key=='TELEGRAM_CHAT_ID' else 'Итоги' in chat['title'])
+    print('Both destinations verified')
+try:
+    check_destinations()
+except Exception:
+    raise RuntimeError('Check Telegram destinations') from None
+
 today=datetime.now(timezone(timedelta(hours=3))).date()
 end=today-timedelta(days=1)
 week=end-timedelta(days=6)
@@ -20,7 +46,7 @@ def read(p):
 path=history/f'{today}.json'
 state=read(path)
 old=read(max((p for p in history.glob('*.json') if p.name<path.name),default=None))
-daily=[]; detail=[]; trend=[]; risk=[]; lost=[]; cards=[]; variants=[]; falls=[]; dims=[]; prices=[]; quality=[]; gaps=[]; weekly=[]
+idle=[]; daily=[]; detail=[]; trend=[]; risk=[]; lost=[]; cards=[]; variants=[]; falls=[]; dims=[]; prices=[]; quality=[]; gaps=[]; weekly=[]
 metrics=['GrossRevenue','NetProfit','Adv','OrdersCount','LastStocksPresent','LostRevenue','CostForPurchase']
 def safe(title,fn,default=None):
     try:
@@ -83,6 +109,7 @@ def feedback(kind):
     stop=start+timedelta(days=1)
     if wb:
         for mode in ('true','false'):
+            sleep(0.7)
             q=f'isAnswered={mode}&take=5000&skip=0&dateFrom={int(start.timestamp())}&dateTo={int(stop.timestamp())-1}'
             for r in request('https://feedbacks-api.wildberries.ru/api/v1/'+kind+'?'+q,headers)['data'][kind] or []:
                 quality.append([label,(r.get('productDetails') or {}).get('supplierArticle') or missing,title,r.get('productValuation'),'Обработан' if mode=='true' else 'Без ответа'])
@@ -123,6 +150,7 @@ for platform in ('wb','ozon'):
         dims.append([label,art,previous.get('Date'),x,y,'Нет замера' if not x or not y else 'Изменено' if x!=y else 'Без изменений'])
     for kind,title in [('feedbacks' if wb else 'reviews','Отзывы'),('questions','Вопросы')]:
         safe(title,lambda:feedback(kind))
+        sleep(0.7)
     fetch=collect(platform,account,end)
     day=values(fetch(end,end,'all',[])[0])
     daily.append([label]+[day.get(k) for k in ORDERS+SALES+ADS])
@@ -162,6 +190,7 @@ for platform in ('wb','ozon'):
         for r,v in rows:
             variants.append([label,art,r,*stats(v),v.get('CostForPurchase')])
             count,stock=v.get('OrdersCount'),v.get('LastStocksPresent')
+            if count==0 and stock and stock>0: idle.append([label,r,stock])
             if count and stock!=None and 7*stock/count<7: risk.append([label,r,count,stock,7*stock/count])
             if (v.get('LostRevenue') or 0)>0: lost.append([label,r,v['LostRevenue']])
     print(platform,account,'day',all(x!=None for x in daily[-1][1:5]),'weekly',bool(now),'groups',any(k[0] for k in now))
@@ -295,11 +324,30 @@ line('Подробности и пропуски данных — в книге 
 pdf.showPage()
 section(['Финансы','Матрица ассортимента','Замороженные деньги','Точки роста','Потери прибыли','Конкуренты','Итоги недели'][today.weekday()])
 line(period)
-if today.weekday()==5: line('Данные конкурентов недоступны. Ниже собственные показатели.')
+mode=today.weekday()
+if mode==0:
+    heading('Прибыль кабинетов за неделю до внешних расходов')
+    for r in weekly: line(f'{r[0]}    •    {fmt(r[2])} ₽    •    маржа {fmt(r[3])} %')
+elif mode==1:
+    heading('Лидеры продаж по выручке за неделю')
+    listing(desc([r for r in trend if r[3]!=None],3)[:6],3)
+elif mode==2:
+    heading('Остатки без заказов за неделю, шт.')
+    listing(desc(idle,2)[:6],2,' шт.')
+elif mode==3:
+    heading('Рост продаж к прошлой неделе')
+    listing(desc([r for r in trend if r[4]!=None and r[4]>0],4)[:6],4)
+elif mode==4:
+    heading('Снижение прибыли по карточкам')
+    listing(falls[:6],4)
+elif mode==5: line('Данные конкурентов недоступны. Ниже собственные показатели.')
+else:
+    heading('Итоги недели по кабинетам')
+    for r in weekly: line(f'{r[0]}    •    выручка {fmt(r[1])} ₽    •    прибыль {fmt(r[2])} ₽')
 heading('Упущенная выручка по данным Торгстарта')
-listing(lost,2)
+listing(lost[:7],2)
 heading('Карточки с маржой ниже 10%')
-listing(sorted([r for r in cards if r[6]!=None and r[6]<10 and r[3]=='Подтверждена'],key=lambda r:r[6]),6,' %')
+listing(sorted([r for r in cards if r[6]!=None and r[6]<10 and r[3]=='Подтверждена'],key=lambda r:r[6])[:7],6,' %')
 pdf.save()
 check(Path('Сводка.pdf').read_bytes().rstrip().endswith(b'%%EOF'))
 print('Validated two workbooks and one PDF')
