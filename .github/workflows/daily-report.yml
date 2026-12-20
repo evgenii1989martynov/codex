@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
+    inputs:
+      send_documents:
+        description: 'Deliver the regenerated reports to both Telegram chats'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -92,7 +97,9 @@ jobs:
           path: cloud-report/dimension-state.bin
           key: dimensions-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Deliver documents
-        if: github.event_name == 'schedule' && github.run_attempt == '1'
+        if: github.run_attempt == '1' && (github.event_name == 'schedule' || inputs.send_documents == true)
+        env:
+          REPORT_MANUAL_DELIVERY: ${{ inputs.send_documents == true }}
         shell: pwsh
         run: ./cloud-report/send-telegram-sales-report.ps1
 
@@ -117,6 +124,8 @@ jobs:
           python -m pip install -q reportlab==4.4.3
           python cloud-report/discounts.py
       - name: Deliver discount report
-        if: github.event_name == 'schedule' && github.run_attempt == '1'
+        if: github.run_attempt == '1' && (github.event_name == 'schedule' || inputs.send_documents == true)
+        env:
+          REPORT_MANUAL_DELIVERY: ${{ inputs.send_documents == true }}
         shell: pwsh
         run: ./cloud-report/send-telegram-sales-report.ps1 -DiscountsOnly
