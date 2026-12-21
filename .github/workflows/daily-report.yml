@@ -74,7 +74,7 @@ jobs:
       - name: Check configuration
         shell: pwsh
         run: |
-          $names = @('TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID',
+          $names = @('TELEGRAM_BOT_TOKEN',
             'DIMENSION_STATE_KEY')
           $missing = $names.Where({ ![Environment]::GetEnvironmentVariable($_) })
           if ($missing) { throw "Missing Actions secrets: $($missing -join ', ')" }
