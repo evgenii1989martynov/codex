@@ -9,6 +9,10 @@ on:
         description: 'Deliver the regenerated reports to both Telegram chats'
         type: boolean
         default: false
+      skip_discounts:
+        description: 'Skip the separate discount report'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -104,7 +108,7 @@ jobs:
         run: ./cloud-report/send-telegram-sales-report.ps1
 
   discounts:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && inputs.skip_discounts != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
