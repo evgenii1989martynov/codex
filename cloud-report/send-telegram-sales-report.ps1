@@ -3,9 +3,7 @@ param([switch]$DiscountsOnly)
 $ErrorActionPreference = 'Stop'
 $scheduled = $env:GITHUB_EVENT_NAME -eq 'schedule'
 $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:REPORT_MANUAL_DELIVERY -eq 'true'
-$recovery = $env:GITHUB_EVENT_NAME -eq 'push' -and $env:RECOVER_REPORT_RUN -eq '50730638216' -and
-    $env:GITHUB_WORKFLOW -eq 'Recover daily report 50730638216' -and [DateTime]::UtcNow.ToString('yyyy-MM-dd') -eq '2026-12-21' -and !$DiscountsOnly
-if ((!$recovery -and !$scheduled -and !$manual) -or $env:GITHUB_RUN_ATTEMPT -ne '1') {
+if ((!$scheduled -and !$manual) -or $env:GITHUB_RUN_ATTEMPT -ne '1') {
     throw 'Delivery requires a first scheduled attempt or an explicit manual request'
 }
 
