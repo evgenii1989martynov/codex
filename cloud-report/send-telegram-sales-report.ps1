@@ -30,24 +30,10 @@ $documents = foreach ($name in $names) {
 }
 
 $targets = [ordered]@{
-    private = $env:TELEGRAM_CHAT_ID.Trim()
-    group = $env:TELEGRAM_REPORT_GROUP_ID.Trim()
-}
-if ($targets.private -notmatch '^\d+$' -or $targets.group -notmatch '^-\d+$') {
-    throw 'Invalid Telegram destinations'
+    private = ([string]$env:TELEGRAM_CHAT_ID).Trim()
+    group = ([string]$env:TELEGRAM_REPORT_GROUP_ID).Trim()
 }
 $base = 'https://api.telegram.org/bot' + $env:TELEGRAM_BOT_TOKEN.Trim()
-foreach ($target in $targets.GetEnumerator()) {
-    try {
-        $chat = Invoke-RestMethod "$base/getChat" -Method Post -Body @{chat_id=$target.Value} -TimeoutSec 20 -MaximumRedirection 0
-    } catch { throw "Chat check failed for $($target.Key)" }
-    if (!$chat.ok -or [string]$chat.result.id -ne $target.Value -or
-        ($target.Key -eq 'group' -and $chat.result.title -notmatch 'Итоги') -or
-        ($target.Key -eq 'private' -and $chat.result.type -ne 'private')) {
-        throw "Telegram chat mismatch for $($target.Key)"
-    }
-}
-
 function New-TelegramDocumentBody($File, $Mime, $ChatId, $Boundary) {
     $encoding = [Text.Encoding]::UTF8
     $crlf = [string][char]13 + [char]10
@@ -68,6 +54,30 @@ function New-TelegramDocumentBody($File, $Mime, $ChatId, $Boundary) {
 
 $failed = 0
 foreach ($target in $targets.GetEnumerator()) {
+    $pattern = if ($target.Key -eq 'private') { '^\d+$' } else { '^-\d+$' }
+    $chat = $null
+    $reason = 'invalid destination'
+    if ($target.Value -match $pattern) {
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                $chat = Invoke-RestMethod "$base/getChat" -Method Post -Body @{chat_id=$target.Value} -TimeoutSec 20 -MaximumRedirection 0
+                $reason = 'chat mismatch'
+                break
+            } catch {
+                $status = [int]$_.Exception.Response.StatusCode
+                $reason = "HTTP $status / $($_.Exception.GetType().Name)"
+                if ($attempt -eq 3 -or ($status -ge 400 -and $status -lt 500 -and $status -notin 408,429)) { break }
+                Start-Sleep -Seconds (5 * $attempt)
+            }
+        }
+    }
+    if (!$chat.ok -or [string]$chat.result.id -ne $target.Value -or
+        ($target.Key -eq 'group' -and $chat.result.title -notmatch 'Итоги') -or
+        ($target.Key -eq 'private' -and $chat.result.type -ne 'private')) {
+        $failed += @($documents).Count
+        Write-Warning "Skipped $($target.Key) | $reason"
+        continue
+    }
     foreach ($document in $documents) {
         $file = $document.File
         $mime = $document.Mime
