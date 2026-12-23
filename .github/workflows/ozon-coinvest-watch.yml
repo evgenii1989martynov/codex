@@ -1,0 +1,43 @@
+name: Ozon co-investment watch
+
+on:
+  schedule:
+    - cron: '28 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ozon-coinvest-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ozon-coinvest-state.enc
+          key: ozon-coinvest-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ozon-coinvest-state-v1-
+      - name: Check both Ozon accounts for changes in co-investment
+        env:
+          OZON_STARTSEVA_TOKEN: ${{ secrets.OZON_STARTSEVA_TOKEN }}
+          OZON_MARTYNOV_TOKEN: ${{ secrets.OZON_MARTYNOV_TOKEN }}
+          OZON_STARTSEVA_CLIENT_ID: ${{ secrets.OZON_STARTSEVA_CLIENT_ID }}
+          OZON_MARTYNOV_CLIENT_ID: ${{ secrets.OZON_MARTYNOV_CLIENT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_REPORT_GROUP_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
+          DIMENSION_STATE_KEY: ${{ secrets.DIMENSION_STATE_KEY }}
+        run: |
+          python -m pip install --quiet cryptography==51.0.1
+          python cloud-report/ozon_coinvest_watch.py
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('.ozon-coinvest-state.enc') != ''
+        with:
+          path: .ozon-coinvest-state.enc
+          key: ozon-coinvest-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
