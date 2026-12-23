@@ -3,9 +3,6 @@ on:
   schedule:
     - cron: '17 * * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/wb-account-watch.yml']
 permissions: {}
 concurrency:
   group: wb-account-watch
@@ -19,8 +16,8 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: .watch-state
-          key: wb-account-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: wb-account-v1-
+          key: wb-account-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: wb-account-v2-
       - name: Check both accounts and notify the report group
         shell: python
         env:
@@ -32,6 +29,7 @@ jobs:
           import os, json, hmac, secrets, sys, urllib.request as web
           from pathlib import Path
           from decimal import Decimal
+          threshold = Decimal('15000')
           class NoRedirect(web.HTTPRedirectHandler):
               def redirect_request(self, *args): return None
           client = web.build_opener(NoRedirect)
@@ -57,6 +55,7 @@ jobs:
           salt=secrets.token_hex(16)
           saved=[]
           errors=[]
+          delivered=0
           for i,(key,name) in enumerate([('FIRST','Старцева'),('SECOND','Мартынов')]):
               sent=len(old)==3 and hmac.compare_digest(old[i+1],tag(old[0],key))
               try:
@@ -65,21 +64,23 @@ jobs:
                   with client.open(req, timeout=20) as res:
                       amount=Decimal(str(json.load(res)['balance']))
                   if not amount.is_finite(): raise ValueError()
-                  if amount >= 5000:
+                  if amount >= threshold:
                       sent=False
                   elif not sent:
                       value=format(amount,',.2f').replace(',',' ').replace('.',',')
-                      result=telegram('sendMessage',text=f'⚠️ WB {name} · На рекламном счёте {value} ₽. Остаток ниже 5 000 ₽. Проверьте пополнение.')
+                      limit=format(threshold,',.0f').replace(',',' ')
+                      result=telegram('sendMessage',text=f'⚠️ WB {name} · На рекламном счёте {value} ₽. Остаток ниже {limit} ₽. Проверьте пополнение.')
                       if not result.get('message_id'): raise ValueError()
                       sent=True
+                      delivered+=1
               except Exception:
                   errors.append(key)
               saved.append(tag(salt,key) if sent else secrets.token_hex(32))
           state.write_text('\n'.join([salt]+saved))
           if errors: sys.exit('Check or delivery failed: '+','.join(errors))
-          print('Both checks completed')
+          print(f'Both checks completed. Confirmed Telegram alerts: {delivered}')
       - uses: actions/cache/save@v4
         if: always() && hashFiles('.watch-state') != ''
         with:
           path: .watch-state
-          key: wb-account-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: wb-account-v2-${{ github.run_id }}-${{ github.run_attempt }}
