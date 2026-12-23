@@ -9,10 +9,6 @@ on:
         description: 'Deliver the regenerated reports to both Telegram chats'
         type: boolean
         default: false
-      skip_discounts:
-        description: 'Skip the separate discount report'
-        type: boolean
-        default: false
   push:
     branches: [main]
     paths:
@@ -106,30 +102,3 @@ jobs:
           REPORT_MANUAL_DELIVERY: ${{ inputs.send_documents == true }}
         shell: pwsh
         run: ./cloud-report/send-telegram-sales-report.ps1
-
-  discounts:
-    if: github.event_name != 'push' && inputs.skip_discounts != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
-      WB_MARTYNOV_TOKEN: ${{ secrets.WB_MARTYNOV_TOKEN }}
-      OZON_STARTSEVA_TOKEN: ${{ secrets.OZON_STARTSEVA_TOKEN }}
-      OZON_MARTYNOV_TOKEN: ${{ secrets.OZON_MARTYNOV_TOKEN }}
-      OZON_STARTSEVA_CLIENT_ID: ${{ secrets.OZON_STARTSEVA_CLIENT_ID }}
-      OZON_MARTYNOV_CLIENT_ID: ${{ secrets.OZON_MARTYNOV_CLIENT_ID }}
-      TELEGRAM_REPORT_GROUP_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Prepare and validate standalone discount report
-        run: |
-          python -m pip install -q reportlab==4.4.3
-          python cloud-report/discounts.py
-      - name: Deliver discount report
-        if: github.run_attempt == '1' && (github.event_name == 'schedule' || inputs.send_documents == true)
-        env:
-          REPORT_MANUAL_DELIVERY: ${{ inputs.send_documents == true }}
-        shell: pwsh
-        run: ./cloud-report/send-telegram-sales-report.ps1 -DiscountsOnly
