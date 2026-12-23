@@ -89,7 +89,7 @@ def decimal_text(value):
 def line(old, new):
     before, after = Decimal(old), Decimal(new['rate'])
     delta = after - before
-    mark = '↑' if delta > 0 else '↓'
+    mark = '📈' if delta > 0 else '📉'
     sign = '+' if delta > 0 else '−'
     size = f" ({new['size']})" if new['size'] not in ('', '0') else ''
     article = ' '.join(new['article'].split())[:160]
@@ -157,7 +157,7 @@ def main():
             previous = data.setdefault(account, {})
             changes = collect_changes(previous, latest)
             save_state(cipher, data)
-            heading = f'СПП Wildberries · {name}\nИзменения по новым заказам'
+            heading = f'🚲 СПП Wildberries · {name}\n🛒 Изменения по новым заказам'
             for batch in chunks(changes, heading):
                 message = heading + '\n\n' + '\n'.join(value for _, value in batch)
                 receipt = telegram('sendMessage', text=message)
