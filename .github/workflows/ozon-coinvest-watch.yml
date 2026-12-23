@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '28 * * * *'
   workflow_dispatch:
+    inputs:
+      test_message:
+        description: Send one labeled demonstration message to the report group
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +19,7 @@ concurrency:
 
 jobs:
   watch:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.test_message != true
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -41,3 +46,49 @@ jobs:
         with:
           path: .ozon-coinvest-state.enc
           key: ozon-coinvest-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  telegram-test:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.test_message == true && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send the labeled Ozon demonstration
+        shell: python
+        env:
+          BOT: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GROUP: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
+        run: |
+          import json, os, sys
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          bot, group = (os.environ[k].strip() for k in ('BOT', 'GROUP'))
+          assert bot and group.startswith('-') and group[1:].isdigit()
+          client = build_opener(NoRedirect)
+
+          def telegram(method, **params):
+              payload = json.dumps(dict(chat_id=group, **params), ensure_ascii=False).encode()
+              req = Request('https://api.telegram.org/bot' + bot + '/' + method, data=payload,
+                            headers={'Content-Type': 'application/json; charset=utf-8'})
+              with client.open(req, timeout=20) as response:
+                  result = json.load(response)
+              if result.get('ok') is not True:
+                  raise ValueError('Telegram did not confirm')
+              return result['result']
+
+          try:
+              chat = telegram('getChat')
+              if str(chat['id']) != group or chat['type'] not in ('group', 'supergroup') or 'итоги' not in chat.get('title', '').casefold():
+                  raise ValueError('Wrong Telegram destination')
+              message = ('🟦 ТЕСТ · Соинвест Ozon\nДемонстрационные артикулы и суммы\n\n'
+                         '📈 ИП Старцева · ПРИМЕР-1 · 12,00 → 18,00 ₽/шт. (+6,00 ₽)\n'
+                         '📉 ИП Мартынов · ПРИМЕР-2 · 15,00 → 9,00 ₽/шт. (−6,00 ₽)')
+              sent = telegram('sendMessage', text=message, disable_notification=True)
+              if not sent.get('message_id') or str(sent['chat']['id']) != group:
+                  raise ValueError('Missing delivery confirmation')
+              print('Telegram confirmed the Ozon test message in the report group')
+          except Exception as error:
+              sys.exit(f'Telegram test failed ({type(error).__name__})')
