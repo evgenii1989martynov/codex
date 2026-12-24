@@ -1,0 +1,34 @@
+name: WB feedback PDF
+
+on:
+  schedule:
+    - cron: '5 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wb-feedback-pdf
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
+      WB_MARTYNOV_TOKEN: ${{ secrets.WB_MARTYNOV_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_REPORT_GROUP_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
+      SEND_WB_FEEDBACK: ${{ github.event_name == 'schedule' && github.run_attempt == '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PDF dependencies
+        run: |
+          python -m pip install -q reportlab==4.4.3
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core
+      - name: Prepare and deliver WB feedback PDF
+        run: python cloud-wb-feedback/wb_feedback.py
