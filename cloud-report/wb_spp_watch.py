@@ -129,7 +129,7 @@ def save_state(cipher, data):
 def main():
     cipher = AESGCM(b64decode(os.environ['DIMENSION_STATE_KEY'].strip(), validate=True))
     data = read_state(cipher)
-    group = os.environ['TELEGRAM_REPORT_GROUP_ID'].strip()
+    group = os.environ['TELEGRAM_WB_SPP_GROUP_ID'].strip()
     bot = os.environ['TELEGRAM_BOT_TOKEN'].strip()
     if not bot or not group.startswith('-') or not group[1:].isdigit():
         raise ValueError('Telegram configuration is incomplete')
@@ -142,7 +142,7 @@ def main():
         return payload['result']
 
     chat = telegram('getChat')
-    if str(chat['id']) != group or chat['type'] not in ('group', 'supergroup') or 'итоги' not in chat.get('title', '').casefold():
+    if str(chat['id']) != group or chat['type'] not in ('group', 'supergroup') or chat.get('title', '').strip().casefold() != 'спп wb':
         raise ValueError('Telegram group verification failed')
 
     start = datetime.now(MOSCOW) - timedelta(days=2)

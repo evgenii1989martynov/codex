@@ -29,7 +29,7 @@ jobs:
           WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
           WB_MARTYNOV_TOKEN: ${{ secrets.WB_MARTYNOV_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_REPORT_GROUP_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
+          TELEGRAM_WB_SPP_GROUP_ID: ${{ vars.TELEGRAM_WB_SPP_GROUP_ID }}
           DIMENSION_STATE_KEY: ${{ secrets.DIMENSION_STATE_KEY }}
         run: |
           python -m pip install --quiet cryptography==51.0.1
