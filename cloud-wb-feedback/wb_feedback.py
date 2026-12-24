@@ -295,12 +295,16 @@ def deliver():
 
 if __name__ == "__main__":
     try:
-        render(collect())
-        if os.environ.get("SEND_WB_FEEDBACK") == "true":
+        accounts = collect()
+        sending = os.environ.get("SEND_WB_FEEDBACK") == "true"
+        if not sending and any(account["errors"] for account in accounts):
+            raise RuntimeError("Проверка доступа к обоим кабинетам WB не пройдена полностью")
+        render(accounts)
+        if sending:
             deliver()
         else:
             telegram_config()
-        print("Отчёт WB подготовлен" + (" и доставлен" if os.environ.get("SEND_WB_FEEDBACK") == "true" else ""))
+        print("Отчёт WB подготовлен" + (" и доставлен" if sending else " по обоим кабинетам"))
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
     except Exception:
