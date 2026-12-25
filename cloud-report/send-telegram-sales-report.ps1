@@ -3,7 +3,8 @@ param([switch]$DiscountsOnly)
 $ErrorActionPreference = 'Stop'
 $scheduled = $env:GITHUB_EVENT_NAME -eq 'schedule'
 $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:REPORT_MANUAL_DELIVERY -eq 'true'
-if ((!$scheduled -and !$manual) -or $env:GITHUB_RUN_ATTEMPT -ne '1') {
+$groupRecovery = $env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/recovery/daily-group-2026-12-25' -and $env:GITHUB_WORKFLOW -eq 'Recover December 25 group reports'
+if ((!$scheduled -and !$manual -and !$groupRecovery) -or $env:GITHUB_RUN_ATTEMPT -ne '1') {
     throw 'Delivery requires a first scheduled attempt or an explicit manual request'
 }
 
@@ -33,6 +34,7 @@ $targets = [ordered]@{
     private = ([string]$env:TELEGRAM_CHAT_ID).Trim()
     group = ([string]$env:TELEGRAM_REPORT_GROUP_ID).Trim()
 }
+if ($groupRecovery) { $targets.Remove('private') }
 $base = 'https://api.telegram.org/bot' + $env:TELEGRAM_BOT_TOKEN.Trim()
 function New-TelegramDocumentBody($File, $Mime, $ChatId, $Boundary) {
     $encoding = [Text.Encoding]::UTF8
