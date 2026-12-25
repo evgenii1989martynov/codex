@@ -1,0 +1,84 @@
+name: Check daily group delivery
+on:
+  schedule:
+    - cron: '30 7 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-group-delivery.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      PERSONAL_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Check Telegram group receipts and notify owner
+        shell: python
+        run: |
+          import json, os, re, subprocess
+          from datetime import datetime, time, timedelta, timezone
+          from urllib.request import Request, urlopen
+
+          moscow = timezone(timedelta(hours=3))
+          day = datetime.now(moscow).date()
+          start = datetime.combine(day, time.min, moscow).astimezone(timezone.utc)
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base = f"repos/{repo}/actions"
+          names = ["Аналитика.xlsx", "Потери прибыли.xlsx", "Сводка.pdf"]
+          confirmed = set()
+          links = []
+          problem = ""
+          def api(path):
+              return subprocess.check_output(["gh", "api", path], text=True)
+          try:
+              for page in range(1, 101):
+                  query = f"created=%3E%3D{start:%Y-%m-%dT%H:%M:%SZ}&per_page=100&page={page}"
+                  runs = json.loads(api(f"{base}/runs?{query}"))["workflow_runs"]
+                  for run in runs:
+                      regular = run["name"] == "Daily marketplace report" and run["event"] in ("schedule", "workflow_dispatch")
+                      recovery = run["name"] == "Recover December 25 group reports" and day.isoformat() == "2026-12-25"
+                      if not (regular or recovery):
+                          continue
+                      links.append(run["html_url"])
+                      jobs = json.loads(api(f"{base}/runs/{run['id']}/jobs?filter=all&per_page=100"))["jobs"]
+                      for job in jobs:
+                          if not any(s["name"] == "Deliver documents" and s["conclusion"] in ("success", "failure", "cancelled") for s in job.get("steps", [])):
+                              continue
+                          log = api(f"{base}/jobs/{job['id']}/logs")
+                          for name in names:
+                              if re.search(r"(?m)^\S+Z Confirmed group \| " + re.escape(name) + r" \| ", log):
+                                  confirmed.add(name)
+                  if len(runs) < 100:
+                      break
+          except Exception as exc:
+              problem = f"Не удалось полностью проверить журнал ({type(exc).__name__})."
+
+          missing = [n for n in names if n not in confirmed]
+          message = f"ИТОГИ · {day:%d.%m.%Y} · "
+          if not missing:
+              message += "Telegram подтвердил доставку 3/3 файлов в группу."
+          else:
+              message += f"подтверждено {len(confirmed)}/3. Нет подтверждения: " + ", ".join(missing) + "."
+              message += "\n" + (problem or ("Проверьте состояние запуска." if links else "Утренний запуск не найден."))
+              message += "\n" + (links[0] if links else f"https://github.com/{repo}/actions")
+          chat = os.environ["PERSONAL_CHAT"].strip()
+          if not re.fullmatch(r"[1-9]\d*", chat):
+              raise SystemExit("Personal Telegram destination is invalid")
+          endpoint = "https://api.telegram.org/bot" + os.environ["TELEGRAM_BOT_TOKEN"].strip() + "/sendMessage"
+          try:
+              payload = json.dumps({"chat_id":chat, "text":message}).encode()
+              with urlopen(Request(endpoint, data=payload, headers={"Content-Type":"application/json"}), timeout=30) as response:
+                  receipt = json.load(response)
+              if not receipt["ok"] or str(receipt["result"]["chat"]["id"]) != chat:
+                  raise ValueError()
+          except Exception:
+              raise SystemExit("Telegram did not confirm the personal notification") from None
+          print(f"Personal notification confirmed; group receipts: {len(confirmed)}/3")
+          if missing:
+              raise SystemExit("Missing group receipts")
