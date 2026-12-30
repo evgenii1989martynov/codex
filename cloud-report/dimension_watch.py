@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -333,13 +334,20 @@ $secret=(Get-Content -Raw -LiteralPath $file).Trim() | ConvertTo-SecureString
 def telegram_request(token, method, data, mime, timeout):
     url = f'https://api.telegram.org/bot{token}/{method}'
     request = urllib.request.Request(url, data=data, headers={'Content-Type': mime}, method='POST')
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as err:
-        raise RuntimeError(f'Telegram {method}: HTTP {err.code}') from None
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        raise RuntimeError(f'Telegram {method}: нет подтверждения') from None
+    attempts = 3 if method == 'getChat' else 1
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as err:
+            detail = f'HTTP {err.code}'
+            if err.code != 429 and err.code < 500:
+                break
+        except (urllib.error.URLError, TimeoutError, ValueError) as err:
+            detail = type(getattr(err, 'reason', err)).__name__
+        if attempt + 1 < attempts:
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f'Telegram {method}: нет подтверждения ({detail})') from None
 
 
 def group_check(token, group):
