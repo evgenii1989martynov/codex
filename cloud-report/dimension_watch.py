@@ -385,7 +385,7 @@ def run(notify):
     timestamp = dt.datetime.now(MOSCOW)
     updated, results = scan(state, collect())
     changes = ranked(results)
-    report = render(results, timestamp) if changes or not CLOUD else None
+    report = render(results, timestamp) if changes or not CLOUD or not notify else None
     state['accounts'] = updated
     if notify and changes:
         entry = {'file': str(report), 'caption': caption(results, timestamp)}
