@@ -1,13 +1,11 @@
-param([switch] $RetryMissing)
+param([switch] $RetryMissing, [switch] $CatalogOnly)
 
 $ErrorActionPreference = 'Stop'
 $culture = [Globalization.CultureInfo]::InvariantCulture
 $zone = [TimeZoneInfo]::FindSystemTimeZoneById('Europe/Moscow')
 $day = [TimeZoneInfo]::ConvertTimeFromUtc([datetime]::UtcNow, $zone).ToString('yyyy-MM-dd', $culture)
 $history = Join-Path $PSScriptRoot 'dimension-history'
-$null = [IO.Directory]::CreateDirectory($history)
 $today = Join-Path $history "$day.json"
-$lock = [IO.File]::Open((Join-Path $history 'report.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 
 function Get-Key($name) {
     $key = [Environment]::GetEnvironmentVariable($name)
@@ -83,6 +81,33 @@ function Get-Cards($account) {
     return $cards.ToArray()
 }
 
+$accounts = @(
+    @{ Id='WB_STARTSEVA_TOKEN'; Platform='WB'; Label='WB Старцева'; Key='WB_STARTSEVA_TOKEN' },
+    @{ Id='WB_MARTYNOV_TOKEN'; Platform='WB'; Label='WB Мартынов'; Key='WB_MARTYNOV_TOKEN' },
+    @{ Id='oz-startseva'; Platform='Ozon'; Label='Ozon Старцева'; Key='OZON_STARTSEVA_TOKEN'; Client=$env:OZON_STARTSEVA_CLIENT_ID },
+    @{ Id='oz-martynov'; Platform='Ozon'; Label='Ozon Мартынов'; Key='OZON_MARTYNOV_TOKEN'; Client=$env:OZON_MARTYNOV_CLIENT_ID }
+)
+
+if ($CatalogOnly) {
+    $snapshot = [ordered]@{}
+    foreach ($account in $accounts) {
+        $id = switch ($account.Id) {
+            'WB_STARTSEVA_TOKEN' { 'wb-startseva' }
+            'WB_MARTYNOV_TOKEN' { 'wb-martynov' }
+            default { $account.Id }
+        }
+        try {
+            $snapshot[$id] = @{ Date = $day; Cards = @(Get-Cards $account) }
+        } catch {
+            $snapshot[$id] = @{ Error = $_.Exception.Message }
+        }
+    }
+    $snapshot | ConvertTo-Json -Depth 8 -Compress
+    return
+}
+
+$null = [IO.Directory]::CreateDirectory($history)
+$lock = [IO.File]::Open((Join-Path $history 'report.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     if ((Test-Path -LiteralPath $today) -and !$RetryMissing) {
         Write-Output "Snapshot already collected for $day"
@@ -95,12 +120,6 @@ try {
         Where-Object { $_.BaseName -lt $day } |
         Sort-Object Name -Descending | Select-Object -First 1
     $old = if ($oldFile) { Get-Content -Raw -Encoding utf8 -LiteralPath $oldFile.FullName | ConvertFrom-Json }
-    $accounts = @(
-        @{ Id='WB_STARTSEVA_TOKEN'; Platform='WB'; Label='WB Старцева'; Key='WB_STARTSEVA_TOKEN' },
-        @{ Id='WB_MARTYNOV_TOKEN'; Platform='WB'; Label='WB Мартынов'; Key='WB_MARTYNOV_TOKEN' },
-        @{ Id='oz-startseva'; Platform='Ozon'; Label='Ozon Старцева'; Key='OZON_STARTSEVA_TOKEN'; Client=$env:OZON_STARTSEVA_CLIENT_ID },
-        @{ Id='oz-martynov'; Platform='Ozon'; Label='Ozon Мартынов'; Key='OZON_MARTYNOV_TOKEN'; Client=$env:OZON_MARTYNOV_CLIENT_ID }
-    )
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add("Габариты упаковки • $day")
     $lines.Add('Длина x ширина x высота, мм')

@@ -1,0 +1,64 @@
+name: Hourly marketplace dimension watch
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hourly-marketplace-dimension-watch
+  cancel-in-progress: false
+
+jobs:
+  dimensions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      PYTHONUTF8: '1'
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_REPORT_GROUP_ID: ${{ secrets.TELEGRAM_REPORT_GROUP_ID }}
+      WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
+      WB_MARTYNOV_TOKEN: ${{ secrets.WB_MARTYNOV_TOKEN }}
+      OZON_STARTSEVA_TOKEN: ${{ secrets.OZON_STARTSEVA_TOKEN }}
+      OZON_MARTYNOV_TOKEN: ${{ secrets.OZON_MARTYNOV_TOKEN }}
+      OZON_STARTSEVA_CLIENT_ID: ${{ secrets.OZON_STARTSEVA_CLIENT_ID }}
+      OZON_MARTYNOV_CLIENT_ID: ${{ secrets.OZON_MARTYNOV_CLIENT_ID }}
+      DIMENSION_STATE_KEY: ${{ secrets.DIMENSION_STATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: cloud-report/hourly-dimension-state.bin
+          key: hourly-dimension-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: hourly-dimension-v1-
+      - name: Restore encrypted baseline and pending alerts
+        id: restore
+        shell: pwsh
+        run: ./cloud-report/hourly-dimension-state.ps1 restore
+      - name: Verify the Telegram group for a manual preview
+        if: github.event_name == 'workflow_dispatch'
+        run: python cloud-report/dimension_watch.py --verify-group
+      - name: Check four seller catalogs
+        id: check
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            python cloud-report/dimension_watch.py --notify
+          else
+            python cloud-report/dimension_watch.py
+          fi
+      - name: Encrypt the updated baseline and pending alerts
+        id: encrypt
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.check.outcome != 'skipped' }}
+        shell: pwsh
+        run: ./cloud-report/hourly-dimension-state.ps1 save
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.encrypt.outcome == 'success' && hashFiles('cloud-report/hourly-dimension-state.bin') != '' }}
+        with:
+          path: cloud-report/hourly-dimension-state.bin
+          key: hourly-dimension-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
