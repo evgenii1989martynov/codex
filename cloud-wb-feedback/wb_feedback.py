@@ -121,8 +121,17 @@ def collect():
                 print(f"{name}, {label}: {reason}", flush=True)
                 account["errors"].append(f"{label} за {DAY:%d.%m.%Y} получены не полностью")
         accounts.append(account)
+    return accounts
+
+
+def collect_report():
+    accounts = collect()
     if all(len(account["errors"]) == 2 for account in accounts):
-        raise RuntimeError("Не удалось получить данные обоих кабинетов")
+        print("Оба кабинета временно без данных. Повтор сбора через 120 с.", flush=True)
+        time.sleep(120)
+        accounts = collect()
+        if all(len(account["errors"]) == 2 for account in accounts):
+            raise RuntimeError("Не удалось получить данные обоих кабинетов после повторного сбора")
     return accounts
 
 
@@ -315,7 +324,7 @@ def deliver():
 
 if __name__ == "__main__":
     try:
-        accounts = collect()
+        accounts = collect_report()
         sending = os.environ.get("SEND_WB_FEEDBACK") == "true"
         if not sending and any(account["errors"] for account in accounts):
             raise RuntimeError("Проверка доступа к обоим кабинетам WB не пройдена полностью")
