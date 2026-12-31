@@ -2,7 +2,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -21,7 +21,7 @@ from reportlab.platypus import (
 )
 
 MSK = timezone(timedelta(hours=3))
-DAY = datetime.now(MSK).date() - timedelta(days=1)
+DAY = date.fromisoformat(os.environ["REPORT_DATE"]) if os.environ.get("REPORT_DATE") else datetime.now(MSK).date() - timedelta(days=1)
 START = datetime.combine(DAY, datetime.min.time(), MSK)
 END = START + timedelta(days=1)
 ACCOUNTS = (("STARTSEVA", "ИП Старцева"), ("MARTYNOV", "ИП Мартынов"))
@@ -37,11 +37,24 @@ def fetch_json(url, headers, body=None):
         except HTTPError as exc:
             if exc.code not in (429, 500, 502, 503, 504) or attempt == 3:
                 raise RuntimeError(f"HTTP {exc.code}") from None
-            delay = min(30, max(2, int(exc.headers.get("Retry-After", 3 * (attempt + 1)))))
+            delay = 3 * (2 ** attempt)
+            for header in ("X-Ratelimit-Retry", "Retry-After"):
+                seconds = exc.headers.get(header, "").strip()
+                if seconds.isdecimal():
+                    delay = max(delay, int(seconds))
+            if delay > 180:
+                raise RuntimeError(f"HTTP {exc.code}, повтор через {delay} с") from None
+            print(f"HTTP {exc.code}, повтор {attempt + 2}/4 через {delay} с", flush=True)
             time.sleep(delay)
-        except (URLError, TimeoutError, ValueError):
+        except (URLError, TimeoutError, ValueError) as exc:
+            reason = getattr(exc, "reason", exc)
+            errno = getattr(reason, "errno", None)
+            detail = type(reason).__name__
+            if errno is not None:
+                detail += f" (errno {errno})"
             if attempt == 3:
-                raise RuntimeError("Сервис недоступен") from None
+                raise RuntimeError(detail) from None
+            print(f"{detail}, повтор {attempt + 2}/4", flush=True)
             time.sleep(2 * (attempt + 1))
     raise RuntimeError("Сервис недоступен")
 
@@ -103,7 +116,9 @@ def collect():
         for kind, label in (("feedbacks", "Отзывы"), ("questions", "Вопросы")):
             try:
                 account[kind] = collect_kind(token, kind)
-            except (RuntimeError, KeyError, TypeError, ValueError):
+            except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+                reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                print(f"{name}, {label}: {reason}", flush=True)
                 account["errors"].append(f"{label} за {DAY:%d.%m.%Y} получены не полностью")
         accounts.append(account)
     if all(len(account["errors"]) == 2 for account in accounts):
@@ -286,9 +301,14 @@ def deliver():
             with urlopen(Request(base + "/sendDocument", data=b"".join(parts),
                                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}), timeout=90) as response:
                 result = json.load(response)
-            document = result.get("result", {}).get("document", {})
+            message = result.get("result", {})
+            document = message.get("document", {})
             if not result.get("ok") or document.get("file_name") != OUTPUT.name or document.get("mime_type") != "application/pdf":
                 raise RuntimeError("Тип PDF не подтверждён")
+            if str(message.get("chat", {}).get("id")) != target or not message.get("message_id"):
+                raise RuntimeError("Получатель PDF не подтверждён")
+            recipient = "группа" if target.startswith("-") else "личный чат"
+            print(f"{OUTPUT.name}: {recipient}, message_id={message['message_id']}", flush=True)
         except (HTTPError, URLError, TimeoutError, ValueError):
             raise RuntimeError("Доставка Telegram не подтверждена") from None
 
