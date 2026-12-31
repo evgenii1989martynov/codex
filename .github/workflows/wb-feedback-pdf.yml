@@ -3,6 +3,11 @@ name: WB feedback PDF
 on:
   schedule:
     - cron: '5 4 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'cloud-wb-feedback/wb_feedback.py'
+      - '.github/workflows/wb-feedback-pdf.yml'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +20,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       WB_STARTSEVA_TOKEN: ${{ secrets.WB_STARTSEVA_TOKEN }}
       WB_MARTYNOV_TOKEN: ${{ secrets.WB_MARTYNOV_TOKEN }}
